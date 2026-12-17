@@ -9,7 +9,7 @@ import { MessageRow, SystemNote } from "@/components/chat/MessageRow";
 import { FriendAvatar } from "@/components/friends/Avatar";
 import { MenuAction, MenuPopover } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
-import { failText, type ChatMessage } from "@/lib/chat";
+import { failText, type ChatMessage, type Quote } from "@/lib/chat";
 import {
   defaultFriendName,
   getFriend,
@@ -45,6 +45,7 @@ const writeDraft = (id: string, text: string) => {
   } catch {}
 };
 
+const toReactions = (r: FriendMessage["reactions"]) => r && { me: r.me, stranger: r.friend };
 const toLine = (m: FriendMessage): ChatMessage => ({
   id: m.id,
   from: m.from === "me" ? "me" : "stranger",
@@ -52,7 +53,7 @@ const toLine = (m: FriendMessage): ChatMessage => ({
   at: m.at,
   status: m.from === "me" ? "sent" : undefined,
   replyTo: m.replyTo && { ...m.replyTo, from: m.replyTo.from === "me" ? "me" : "stranger" },
-  reactions: m.reactions && { me: m.reactions.me, stranger: m.reactions.friend },
+  reactions: toReactions(m.reactions),
 });
 
 let tempCounter = 0;
@@ -86,6 +87,10 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
     highlightTimer.current = setTimeout(() => setHighlightId(null), 1800);
   };
   const [renameValue, setRenameValue] = useState("");
+  const [replyTo, setReplyTo] = useState<Quote | null>(null);
+  /** The message whose reaction bar is open. */
+  const [active, setActive] = useState<{ id: string; below: boolean } | null>(null);
+  const live = !!meta && !removed && connected;
 
   const messagesRef = useRef<Line[]>([]);
   const lastReadSent = useRef<string | null>(null);
@@ -169,11 +174,23 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
       if (friendId === id) setMeta((m) => (m ? { ...m, online } : m));
     };
     const onRemoved = ({ friendId }: { friendId: string }) => {
-      if (friendId === id) setRemoved(true);
+      if (friendId !== id) return;
+      setRemoved(true);
+      setReplyTo(null);
+      setActive(null);
     };
+    const onReaction = (r: { friendId: string; messageId: string; reactions: FriendMessage["reactions"] }) => {
+      if (r.friendId === id)
+        setMessages((prev) =>
+          prev.map((x) => (x.id === r.messageId ? { ...x, reactions: toReactions(r.reactions) } : x)),
+        );
+    };
+    const closeBar = () => setActive(null);
 
     socket.on("dm", onDm);
     socket.on("dm_failed", onFailed);
+    socket.on("dm_reaction", onReaction);
+    socket.on("disconnect", closeBar);
     socket.on("dm_typing", onTyping);
     socket.on("dm_read", onRead);
     socket.on("friend_presence", onPresence);
@@ -185,6 +202,9 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
     return () => {
       socket.off("dm", onDm);
       socket.off("dm_failed", onFailed);
+      socket.off("dm_reaction", onReaction);
+      socket.off("disconnect", closeBar);
+      closeBar();
       socket.off("dm_typing", onTyping);
       socket.off("dm_read", onRead);
       socket.off("friend_presence", onPresence);
@@ -233,17 +253,67 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
 
   const send = () => {
     const text = draft.trim();
-    if (!text || removed || !meta || !getSocket().connected) return;
+    if (!text || !live || !getSocket().connected) return;
     const tempId = `tmp-${Date.now().toString(36)}-${++tempCounter}`;
     setMessages((prev) => [
       ...prev,
-      { id: tempId, key: tempId, fresh: true, from: "me", text, at: new Date().toISOString(), status: "sending" },
+      {
+        id: tempId,
+        key: tempId,
+        fresh: true,
+        from: "me",
+        text,
+        at: new Date().toISOString(),
+        status: "sending",
+        replyTo,
+      },
     ]);
-    getSocket().emit("dm_send", { friendId: id, text, tempId });
+    getSocket().emit("dm_send", { friendId: id, text, tempId, replyTo: replyTo?.id ?? null });
     setDraft("");
     writeDraft(id, "");
+    setReplyTo(null);
     stopTyping();
   };
+
+  const openActions = (msgId: string, el: HTMLElement) => {
+    if (active?.id === msgId) return setActive(null);
+    const container = scrollRef.current?.getBoundingClientRect();
+    const below = !!container && el.getBoundingClientRect().top - container.top < 70;
+    setActive({ id: msgId, below });
+  };
+
+  /** Shown right away; the server's answer follows. The same emoji again removes it. */
+  const react = (msgId: string, emoji: string) => {
+    setActive(null);
+    const msg = messages.find((m) => m.id === msgId);
+    if (!msg || !live) return;
+    const next = msg.reactions?.me === emoji ? null : emoji;
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, reactions: { ...m.reactions, me: next ?? undefined } } : m)),
+    );
+    getSocket().emit("dm_react", { friendId: id, messageId: msgId, emoji: next }, (ok: boolean) => {
+      if (!ok) load(); // not saved: show what really is
+    });
+  };
+
+  const startReply = (msg: ChatMessage) => {
+    if (!live) return;
+    setReplyTo({ id: msg.id, from: msg.from, text: msg.text });
+    setActive(null);
+    inputRef.current?.focus();
+  };
+
+  // Esc: close the reaction bar → cancel the reply (menus and sheets handle their own Esc)
+  useEffect(() => {
+    if (menuOpen || sheet || (!active && !replyTo)) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      if (active) setActive(null);
+      else setReplyTo(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, replyTo, menuOpen, sheet]);
 
   const confirmRemove = async () => {
     try {
@@ -371,7 +441,12 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
                   <div key={m.key ?? m.id} className={groupFirst ? "mt-3" : "mt-0.5"}>
                     <MessageRow
                       msg={m}
-                      interactive={false}
+                      interactive={live}
+                      active={active?.id === m.id}
+                      barBelow={active?.below}
+                      onOpenActions={openActions}
+                      onReact={react}
+                      onReply={startReply}
                       groupFirst={groupFirst}
                       animate={!!m.fresh}
                       highlighted={highlightId === m.id}
@@ -406,15 +481,27 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
         </div>
       </main>
 
+      {/* Tap outside closes the reaction bar */}
+      {active && (
+        <button
+          aria-label="Close"
+          tabIndex={-1}
+          className="fixed inset-0 z-20 cursor-default bg-black/30"
+          onClick={() => setActive(null)}
+        />
+      )}
+
       <Composer
         ref={inputRef}
         draft={draft}
         onDraftChange={onDraftChange}
         onSend={send}
-        enabled={!!meta && !removed && connected}
+        enabled={live}
         placeholder={removed ? "You're no longer friends" : connected ? `Message ${name}` : "You're offline"}
-        replyTo={null}
-        onCancelReply={() => {}}
+        replyTo={replyTo}
+        onCancelReply={() => setReplyTo(null)}
+        onShowReply={jumpTo}
+        theirName={name}
         typingName={typing && !removed && connected ? name : null}
       />
 

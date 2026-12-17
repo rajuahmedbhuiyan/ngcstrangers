@@ -15,6 +15,8 @@ interface Props {
   placeholder: string;
   replyTo: Quote | null;
   onCancelReply: () => void;
+  /** What to call the other person in the reply preview (default "Stranger"). */
+  theirName?: string;
   /** Tapping the reply preview shows the original message. */
   onShowReply?: (id: string) => void;
   /** Who is typing right now, shown just above the input. */
@@ -34,6 +36,7 @@ export function Composer({
   placeholder,
   replyTo,
   onCancelReply,
+  theirName,
   onShowReply,
   typingName,
   skipLabel,
@@ -64,7 +67,9 @@ export function Composer({
               className="min-w-0 flex-1 rounded-[18px] px-2.5 py-1 text-left transition-colors hover:bg-fg/5 active:bg-fg/10"
             >
               <span className="block border-l-[3px] border-violet-400 pl-3">
-                <span className="block text-xs font-semibold text-accent-fg">Replying to {whoLabel(replyTo.from)}</span>
+                <span className="block truncate text-xs font-semibold text-accent-fg">
+                  Replying to {(replyTo.from === "stranger" && theirName) || whoLabel(replyTo.from)}
+                </span>
                 <span className="block truncate text-sm text-fg-2">{replyTo.text}</span>
               </span>
             </button>

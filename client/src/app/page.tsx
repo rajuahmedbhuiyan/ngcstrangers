@@ -3,7 +3,6 @@ import Link from "next/link";
 import { ArrowRightIcon, ChatIcon, PeopleIcon, SearchIcon } from "@/components/chat/Icons";
 import { Alien } from "@/components/home/Alien";
 import { ChatDemo } from "@/components/home/ChatDemo";
-import { Faq } from "@/components/home/Faq";
 import { HomeActions } from "@/components/HomeActions";
 import { Logo } from "@/components/Logo";
 import { OnlineBadge } from "@/components/OnlineBadge";
@@ -130,8 +129,6 @@ export default function Home() {
               ))}
             </ol>
           </section>
-
-          <Faq />
         </main>
 
         <footer className="relative px-5 py-6 text-center text-xs text-subtle">

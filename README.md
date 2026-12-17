@@ -40,7 +40,7 @@ To test, open two browser windows (one normal, one private/incognito) and press 
   sound, dark/light mode, message alerts.
 - **Friends:** send a friend request from the ⋮ menu anytime, or use the "Stay in touch" card suggested after both people
   send 10 messages (`FRIEND_MIN_MESSAGES`). If both say yes they become friends, and their chat so far (and the rest of it)
-  is kept in the friend chat at `/friends/:id`, which also has online status, typing and Seen.
+  is kept in the friend chat at `/friends/:id`, which also has replies, reactions, online status, typing and Seen.
 - **Backup code:** your anonymous browser id shown as a code. Using it in another browser restores friends,
   saved chats and blocks.
 

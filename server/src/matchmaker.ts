@@ -10,7 +10,7 @@ const GRACE_MS = Number(process.env.CHAT_GRACE_MS) || 15_000;
 /** How long an ended chat can still be reopened (after a reload) and saved. */
 const ENDED_ROOM_TTL_MS = 10 * 60_000;
 const MAX_ROOM_MESSAGES = 2000;
-const QUOTE_MAX = 160;
+export const QUOTE_MAX = 160;
 /** Both people must send this many messages before "Stay in touch" is suggested (anyone can ask sooner). */
 const FRIEND_MIN_MESSAGES = Number(process.env.FRIEND_MIN_MESSAGES) || 10;
 

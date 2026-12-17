@@ -5,13 +5,19 @@ const friendMessageSchema = new Schema({
   sender: { type: String, required: true },
   text: { type: String, required: true },
   at: { type: Date, required: true, default: () => new Date() },
-  // Only on messages carried over from the stranger chat they met in: its id there, quote and reactions.
+  /** Only on messages carried over from the stranger chat they met in: its id there. */
   sourceId: { type: String },
+  // The quoted message: `messageId` for replies written here, `sourceId` for carried-over ones.
   replyTo: {
-    type: new Schema({ sourceId: String, sender: String, text: String }, { _id: false }),
+    type: new Schema(
+      { messageId: Schema.Types.ObjectId, sourceId: String, sender: String, text: String },
+      { _id: false },
+    ),
     default: undefined,
   },
   reactions: { type: [new Schema({ by: String, emoji: String }, { _id: false })], default: undefined },
+  /** Someone reacted in the friend chat, so the stranger chat no longer decides the reactions. */
+  reactedHere: { type: Boolean },
 });
 friendMessageSchema.index({ friendshipId: 1, at: -1 });
 friendMessageSchema.index(

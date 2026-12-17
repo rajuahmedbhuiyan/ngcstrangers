@@ -18,7 +18,6 @@ export interface FriendMessage {
   from: "me" | "friend";
   text: string;
   at: string;
-  /** Only on messages from the stranger chat you met in. */
   replyTo?: { id?: string; from: "me" | "friend"; text: string };
   reactions?: { me?: string; friend?: string };
 }

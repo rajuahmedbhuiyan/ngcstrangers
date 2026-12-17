@@ -5,6 +5,7 @@ import { isAbusive } from "./moderation/filter.js";
 import { ownerFrom, rateLimiter } from "./auth.js";
 import { FriendMessage } from "./models/FriendMessage.js";
 import { Friendship } from "./models/Friendship.js";
+import { QUOTE_MAX, REACTIONS } from "./matchmaker.js";
 
 const MAX_DM_LENGTH = 1000;
 const HISTORY_LIMIT = 1000;
@@ -21,6 +22,8 @@ export interface SharedMessage {
 }
 
 const userRoom = (clientId: string) => `client:${clientId}`;
+const reactionsFor = (reactions: { by?: string | null; emoji?: string | null }[] | null | undefined, me: string) =>
+  Object.fromEntries((reactions ?? []).map((r) => [r.by === me ? "me" : "friend", r.emoji]));
 const otherOf = (members: string[], me: string) => members.find((m) => m !== me) ?? me;
 
 export function createFriends(io: Server) {
@@ -55,13 +58,13 @@ export function createFriends(io: Server) {
     const last = messages.at(-1);
     if (!last || !(await Friendship.exists({ _id: friendId }))) return; // nothing to do, or unfriended meanwhile
     await FriendMessage.bulkWrite(
-      messages.map(({ sourceId, reactions, ...rest }) => ({
-        updateOne: {
-          filter: { friendshipId: new mongoose.Types.ObjectId(friendId), sourceId },
-          update: { $set: { reactions }, $setOnInsert: rest },
-          upsert: true,
-        },
-      })),
+      messages.flatMap(({ sourceId, reactions, ...rest }) => {
+        const filter = { friendshipId: new mongoose.Types.ObjectId(friendId), sourceId };
+        return [
+          { updateOne: { filter, update: { $setOnInsert: { ...rest, reactions } }, upsert: true } },
+          { updateOne: { filter: { ...filter, reactedHere: { $ne: true } }, update: { $set: { reactions } } } },
+        ];
+      }),
     );
     await Friendship.updateOne(
       { _id: friendId, $or: [{ "lastMessage.at": { $lt: last.at } }, { lastMessage: { $exists: false } }] },
@@ -131,11 +134,13 @@ export function createFriends(io: Server) {
         text: m.text,
         at: m.at,
         replyTo: m.replyTo
-          ? { id: bySource.get(m.replyTo.sourceId), from: who(m.replyTo.sender), text: m.replyTo.text }
+          ? {
+              id: m.replyTo.messageId ? String(m.replyTo.messageId) : bySource.get(m.replyTo.sourceId),
+              from: who(m.replyTo.sender),
+              text: m.replyTo.text,
+            }
           : undefined,
-        reactions: m.reactions?.length
-          ? Object.fromEntries(m.reactions.map((r) => [who(r.by), r.emoji]))
-          : undefined,
+        reactions: m.reactions?.length ? reactionsFor(m.reactions, me) : undefined,
       })),
     });
   });
@@ -179,7 +184,7 @@ export function createFriends(io: Server) {
     const allowSend = rateLimiter(8, 3000);
 
     socket.on("dm_send", async (payload: unknown) => {
-      const { friendId, text: rawText, tempId: rawTempId } = (payload ?? {}) as Record<string, unknown>;
+      const { friendId, text: rawText, tempId: rawTempId, replyTo: replyToId } = (payload ?? {}) as Record<string, unknown>;
       const tempId = typeof rawTempId === "string" ? rawTempId.slice(0, 64) : "";
       const fail = (reason: string) => socket.emit("dm_failed", { friendId, tempId, reason });
       if (typeof rawText !== "string") return;
@@ -190,15 +195,73 @@ export function createFriends(io: Server) {
       const f = await membership(friendId, me);
       if (!f) return fail("not_friends");
 
-      const msg = await FriendMessage.create({ friendshipId: f._id, sender: me, text });
+      const target =
+        typeof replyToId === "string" && mongoose.isValidObjectId(replyToId)
+          ? await FriendMessage.findOne({ _id: replyToId, friendshipId: f._id }).lean()
+          : null;
+      const replyTo = target
+        ? { messageId: target._id, sender: target.sender, text: target.text.slice(0, QUOTE_MAX) }
+        : undefined;
+
+      const msg = await FriendMessage.create({ friendshipId: f._id, sender: me, text, replyTo });
       f.lastMessage = { sender: me, text: text.slice(0, 200), at: msg.at };
       f.reads.set(me, msg.at); // writing means you've read everything before it
       await f.save();
 
-      const base = { id: String(msg._id), text, at: msg.at };
+      const viewFor = (viewer: string) => ({
+        id: String(msg._id),
+        from: viewer === me ? "me" : "friend",
+        text,
+        at: msg.at,
+        replyTo: replyTo && {
+          id: String(replyTo.messageId),
+          from: replyTo.sender === viewer ? "me" : "friend",
+          text: replyTo.text,
+        },
+      });
       const other = otherOf(f.members, me);
-      io.to(userRoom(me)).emit("dm", { friendId: String(f._id), msg: { ...base, from: "me", tempId } });
-      if (other !== me) io.to(userRoom(other)).emit("dm", { friendId: String(f._id), msg: { ...base, from: "friend" } });
+      io.to(userRoom(me)).emit("dm", { friendId: String(f._id), msg: { ...viewFor(me), tempId } });
+      if (other !== me) io.to(userRoom(other)).emit("dm", { friendId: String(f._id), msg: viewFor(other) });
+    });
+
+    const allowReact = rateLimiter(15, 3000);
+
+    /** Set my reaction on a message, or remove it (emoji null). Answers true once it's saved. */
+    socket.on("dm_react", async (payload: unknown, done: unknown) => {
+      const answer = (ok: boolean) => typeof done === "function" && done(ok);
+      const { friendId, messageId, emoji } = (payload ?? {}) as Record<string, unknown>;
+      if (emoji !== null && !REACTIONS.includes(emoji as string)) return answer(false);
+      if (typeof messageId !== "string" || !mongoose.isValidObjectId(messageId) || !allowReact()) return answer(false);
+      try {
+        const f = await membership(friendId, me);
+        if (!f) return answer(false);
+        // One atomic step, so both people reacting at the same moment can't undo each other.
+        const others = { $filter: { input: { $ifNull: ["$reactions", []] }, cond: { $ne: ["$$this.by", me] } } };
+        const msg = await FriendMessage.findOneAndUpdate(
+          { _id: messageId, friendshipId: f._id },
+          [
+            {
+              $set: {
+                reactedHere: true,
+                reactions: emoji === null ? others : { $concatArrays: [others, [{ by: me, emoji }]] },
+              },
+            },
+          ],
+          { returnDocument: "after", updatePipeline: true },
+        ).lean();
+        if (!msg) return answer(false);
+        for (const m of new Set(f.members)) {
+          io.to(userRoom(m)).emit("dm_reaction", {
+            friendId: String(f._id),
+            messageId,
+            reactions: reactionsFor(msg.reactions, m),
+          });
+        }
+        answer(true);
+      } catch (err) {
+        console.error("dm_react failed", err);
+        answer(false);
+      }
     });
 
     socket.on("dm_typing", async (payload: unknown) => {
