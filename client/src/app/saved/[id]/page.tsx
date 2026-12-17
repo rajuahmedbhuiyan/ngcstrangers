@@ -5,7 +5,7 @@ import { SavedChatView } from "./SavedChatView";
 export default function SavedChatPage({ params }: PageProps<"/saved/[id]">) {
   return (
     <PageTransition>
-      <div className="flex flex-1 flex-col">
+      <div className="page flex flex-1 flex-col">
         <Suspense fallback={<p className="p-8 text-center text-muted">Loading…</p>}>
           <SavedChatView id={params.then((p) => p.id)} />
         </Suspense>

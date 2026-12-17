@@ -31,7 +31,7 @@ export default function SavedChatsPage() {
 
   return (
     <PageTransition>
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-5">
+      <div className="page mx-auto flex w-full max-w-3xl flex-1 flex-col px-5">
         <header className="flex items-center justify-between py-5">
           <Logo />
           <Link

@@ -57,7 +57,7 @@ export function ChatDemo() {
     <div
       role="img"
       aria-label="Example chat: two strangers say hi, react to messages and become friends"
-      className="w-full max-w-sm rounded-[32px] border border-line-strong bg-surface/80 p-3 text-left shadow-2xl shadow-violet-950/40 backdrop-blur-xl"
+      className="w-full max-w-sm rounded-[32px] border border-line-strong bg-surface/90 p-3 text-left shadow-2xl shadow-violet-950/40"
     >
       <div className="flex items-center gap-3 rounded-[22px] border border-line bg-bg/50 px-3 py-2.5">
         <LogoMark className="size-9" />

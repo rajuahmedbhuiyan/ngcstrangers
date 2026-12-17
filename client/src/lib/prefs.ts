@@ -30,9 +30,9 @@ export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]) {
   cache = { ...getPrefs(), [key]: value };
   if (key === "theme") {
     const root = document.documentElement;
-    root.classList.add("theme-fade");
+    root.classList.add("theme-switch");
     root.classList.toggle("light", value === "light");
-    setTimeout(() => root.classList.remove("theme-fade"), 350);
+    setTimeout(() => root.classList.remove("theme-switch"), 60);
   }
   listeners.forEach((l) => l());
 }

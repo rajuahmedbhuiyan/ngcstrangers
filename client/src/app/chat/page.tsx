@@ -20,6 +20,7 @@ import { playSound, unlockAudio } from "@/lib/sound";
 import { failText, type ChatMessage, type Quote, type Reactions } from "@/lib/chat";
 import { getSocket, reconnectNow } from "@/lib/socket";
 import { useBackGuard } from "@/lib/useBackGuard";
+import { useKeyboardFit } from "@/lib/useKeyboardFit";
 import { useStickToBottom } from "@/lib/useStickToBottom";
 
 // ---------- types ----------
@@ -248,7 +249,7 @@ export default function ChatPage() {
   useLayoutEffect(() => () => setVisit((v) => v + 1), []);
   return (
     <PageTransition>
-      <div>
+      <div className="page">
         <ChatSession key={visit} />
       </div>
     </PageTransition>
@@ -282,8 +283,12 @@ function ChatSession() {
   const lastSeenSent = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  useKeyboardFit(pageRef);
   const typingSent = useRef(false);
   const unread = useRef(0);
+  /** The tab's title without "(2)" in front. */
+  const quietTitle = useRef("");
   const lastTypingPing = useRef(0);
   const strangerTypingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const typingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -345,11 +350,10 @@ function ChatSession() {
   }, [items, status, markSeen]);
 
   useEffect(() => {
-    const originalTitle = document.title;
     const onVisible = () => {
       if (document.visibilityState === "visible" && unread.current) {
         unread.current = 0;
-        document.title = originalTitle;
+        document.title = quietTitle.current;
       }
     };
     window.addEventListener("pointerdown", unlockAudio, { once: true });
@@ -359,7 +363,7 @@ function ChatSession() {
       window.removeEventListener("pointerdown", unlockAudio);
       window.removeEventListener("keydown", unlockAudio);
       document.removeEventListener("visibilitychange", onVisible);
-      document.title = originalTitle;
+      if (document.title.startsWith("(")) document.title = quietTitle.current;
     };
   }, []);
 
@@ -438,6 +442,7 @@ function ChatSession() {
         if (getPrefs().sound) playSound("message");
         notify(`Stranger: ${msg.text.slice(0, 120)}`);
         if (document.visibilityState === "hidden") {
+          if (!unread.current) quietTitle.current = document.title;
           unread.current += 1;
           document.title = `(${unread.current}) NGCstrangers`;
         }
@@ -829,7 +834,10 @@ function ChatSession() {
           : "Skip";
 
   return (
-    <div className="flex h-dvh flex-col bg-[radial-gradient(var(--dot)_1px,transparent_1px)] bg-size-[22px_22px]">
+    <div
+      ref={pageRef}
+      className="flex h-dvh flex-col bg-[radial-gradient(var(--dot)_1px,transparent_1px)] bg-size-[22px_22px]"
+    >
       <ChatHeader
         title={title}
         menuOpen={menuOpen}

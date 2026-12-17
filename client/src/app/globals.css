@@ -232,37 +232,61 @@
 @keyframes page-leave {
   to { opacity: 0; translate: var(--page-offset); }
 }
-::view-transition-old(.nav-forward) {
-  --page-offset: -56px;
-  animation: 180ms ease-out both page-leave;
+/* By default the browser also fades out a picture of the whole old page */
+::view-transition-old(root) {
+  display: none;
 }
-::view-transition-new(.nav-forward) {
-  --page-offset: 56px;
-  animation: 220ms ease-out 90ms both fade-in, 340ms cubic-bezier(0.2, 0.8, 0.2, 1) both page-slide;
+/* The old page is gone before the new one shows, so the two are never on screen together */
+::view-transition-old(.nav-forward),
+::view-transition-old(.nav-back),
+::view-transition-old(.page-fade) {
+  animation: 80ms ease-out both page-leave;
+}
+::view-transition-old(.nav-forward) {
+  --page-offset: -20px;
 }
 ::view-transition-old(.nav-back) {
-  --page-offset: 56px;
-  animation: 180ms ease-out both page-leave;
+  --page-offset: 20px;
+}
+::view-transition-new(.nav-forward) {
+  --page-offset: 40px;
+  animation: 160ms ease-out 80ms both fade-in, 220ms cubic-bezier(0.2, 0.8, 0.2, 1) 80ms both page-slide;
 }
 ::view-transition-new(.nav-back) {
-  --page-offset: -56px;
-  animation: 220ms ease-out 90ms both fade-in, 340ms cubic-bezier(0.2, 0.8, 0.2, 1) both page-slide;
-}
-::view-transition-old(.page-fade) {
-  animation: 140ms ease-in both fade-in reverse;
+  --page-offset: -40px;
+  animation: 160ms ease-out 80ms both fade-in, 220ms cubic-bezier(0.2, 0.8, 0.2, 1) 80ms both page-slide;
 }
 ::view-transition-new(.page-fade) {
-  animation: 240ms ease-out 80ms both fade-in;
+  animation: 140ms ease-out 80ms both fade-in;
 }
 
-/* Smooth colour change when switching dark/light */
-html.theme-fade,
-html.theme-fade * {
-  transition:
-    background-color 300ms ease,
-    border-color 300ms ease,
-    color 300ms ease,
-    fill 300ms ease !important;
+/* Phones: no view transition, the new page fades in by itself */
+@media (pointer: coarse), (max-width: 639px) {
+  .visited .page {
+    animation: fade-in 120ms ease-out;
+  }
+}
+
+/* Home page opening, once per visit to the site */
+.intro {
+  animation: rise 600ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+.visited .intro {
+  animation: none;
+}
+
+/* Dark/light switches at once. With transitions on, nested text would fade one level after another. */
+html.theme-switch *:not([role="switch"] *) {
+  transition: none !important;
+}
+
+/* iOS zooms the page in when you tap a field with text smaller than 16px */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

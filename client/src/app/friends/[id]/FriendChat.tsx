@@ -23,6 +23,7 @@ import { notify } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
 import { getSocket, useConnected } from "@/lib/socket";
 import { playSound, unlockAudio } from "@/lib/sound";
+import { useKeyboardFit } from "@/lib/useKeyboardFit";
 import { useStickToBottom } from "@/lib/useStickToBottom";
 
 type Incoming = FriendMessage & { tempId?: string };
@@ -90,6 +91,8 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
   const lastReadSent = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  useKeyboardFit(pageRef);
   const typingSent = useRef(false);
   const lastTypingPing = useRef(0);
   const typingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -273,7 +276,10 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
           : "Offline";
 
   return (
-    <div className="flex h-dvh flex-col bg-[radial-gradient(var(--dot)_1px,transparent_1px)] bg-size-[22px_22px]">
+    <div
+      ref={pageRef}
+      className="flex h-dvh flex-col bg-[radial-gradient(var(--dot)_1px,transparent_1px)] bg-size-[22px_22px]"
+    >
       <header className={`px-3 pt-3 sm:px-4 ${menuOpen ? "relative z-50" : ""}`}>
         <div className="relative mx-auto flex w-full max-w-3xl items-center gap-2 rounded-[28px] border border-line bg-surface/85 py-2.5 pr-3 pl-2 shadow-lg shadow-black/20 backdrop-blur">
           <Link

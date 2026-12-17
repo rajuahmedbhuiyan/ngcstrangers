@@ -1,12 +1,26 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRightIcon, ChatIcon, PeopleIcon, SearchIcon } from "@/components/chat/Icons";
 import { Alien } from "@/components/home/Alien";
 import { ChatDemo } from "@/components/home/ChatDemo";
+import { Faq } from "@/components/home/Faq";
 import { HomeActions } from "@/components/HomeActions";
 import { Logo } from "@/components/Logo";
 import { OnlineBadge } from "@/components/OnlineBadge";
 import { PageTransition } from "@/components/PageTransition";
+import { SITE_URL } from "@/lib/config";
 import { FORWARD } from "@/lib/nav";
+
+export const metadata: Metadata = { alternates: { canonical: "/" } };
+
+/** Tells Google the site's name, so results say "NGCstrangers" and not "vercel.app". */
+const siteData = {
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  name: "NGCstrangers",
+  alternateName: ["NGC Strangers", "Noakhali Gov't College Strangers", "ngcstrangers.vercel.app"],
+  url: `${SITE_URL}/`,
+};
 
 const steps = [
   { icon: SearchIcon, title: "Tap find", body: "We pair you with the next person who's looking for a chat too." },
@@ -20,25 +34,27 @@ const steps = [
 
 /** Staggered entrance for the hero. */
 const rise = (ms: number) => ({
-  className: "[animation:rise_600ms_cubic-bezier(0.2,0.8,0.2,1)_backwards]",
+  className: "intro",
   style: { animationDelay: `${ms}ms` },
 });
 
 export default function Home() {
   return (
     <PageTransition>
-      <div className="relative flex flex-1 flex-col overflow-hidden">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(siteData) }} />
+      <div className="page relative flex flex-1 flex-col overflow-hidden">
         <div
           aria-hidden
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(var(--dot)_1px,transparent_1px)] mask-[linear-gradient(black,transparent_70%)] bg-size-[22px_22px]"
         />
+        {/* Glows are gradients, not blur(): blurring big moving shapes makes phones stutter */}
         <div
           aria-hidden
-          className="pointer-events-none absolute -top-48 left-[8%] size-[520px] rounded-full bg-violet-600/20 blur-3xl [animation:drift_16s_ease-in-out_infinite_alternate]"
+          className="pointer-events-none absolute -top-64 left-[2%] size-[680px] bg-[radial-gradient(closest-side,rgb(124_58_237/0.22),rgb(124_58_237/0.15)_45%,transparent)] will-change-transform [animation:drift_16s_ease-in-out_infinite_alternate]"
         />
         <div
           aria-hidden
-          className="pointer-events-none absolute top-24 right-[2%] size-[420px] rounded-full bg-fuchsia-600/12 blur-3xl [animation:drift_20s_ease-in-out_infinite_alternate-reverse]"
+          className="pointer-events-none absolute top-4 right-[-4%] size-[580px] bg-[radial-gradient(closest-side,rgb(192_38_211/0.14),rgb(192_38_211/0.09)_45%,transparent)] will-change-transform [animation:drift_20s_ease-in-out_infinite_alternate-reverse]"
         />
 
         <header className="relative mx-auto flex w-full max-w-5xl items-center justify-between px-5 py-5">
@@ -114,6 +130,8 @@ export default function Home() {
               ))}
             </ol>
           </section>
+
+          <Faq />
         </main>
 
         <footer className="relative px-5 py-6 text-center text-xs text-subtle">

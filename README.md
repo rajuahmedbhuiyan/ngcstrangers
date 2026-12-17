@@ -66,6 +66,17 @@ is wiped after a crash, up to about a second of messages (or the length of a dat
 
 ## Deploy
 
-- **server**: any host that keeps a Node process running (Railway, Render, Fly.io, a VPS).
-  Run `npm run build && npm start` and set `MONGODB_URI` and `CLIENT_ORIGIN` (your frontend URL).
-- **client**: Vercel works fine. Set `NEXT_PUBLIC_SERVER_URL` to the server's public URL.
+**Server (Render):** https://ngcstrangers.onrender.com (`/health` shows if it's up)
+
+- Root Directory `server`, Build Command `npm install --include=dev && npm run build`, Start Command `npm start`.
+- Environment: `MONGODB_URI`. https://ngcstrangers.vercel.app is always allowed; list other frontends in `CLIENT_ORIGIN`,
+  separated by commas.
+- Keep it at one instance: waiting people are matched in memory.
+- It pings itself every 12 minutes so the free plan doesn't put it to sleep (`src/keepAwake.ts`, only active on Render).
+
+**Client (Vercel):** https://ngcstrangers.vercel.app. Root Directory `client`. Production builds use the Render server above; set `NEXT_PUBLIC_SERVER_URL` to
+use another one.
+
+**Search and link previews:** titles and texts are in `client/src/app/layout.tsx`, the preview picture is
+`client/src/app/opengraph-image.png` (1200×630), the address is `SITE_URL` in `client/src/lib/config.ts`. For Google Search
+Console, set `GOOGLE_SITE_VERIFICATION` on Vercel. `robots.ts` keeps search bots out of `/chat` so nobody is matched with one.

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
-import { Server } from "socket.io";
+import { Server, type Socket } from "socket.io";
 import { Block } from "./models/Block.js";
 import { Chat } from "./models/Chat.js";
 import { Friendship } from "./models/Friendship.js";
@@ -14,15 +14,22 @@ import { Journal } from "./archive/journal.js";
 import { closeInterrupted, writeEntries } from "./archive/store.js";
 import { CLIENT_ID_RE, ownerFrom } from "./auth.js";
 import { createFriends } from "./friends.js";
+import { keepAwake } from "./keepAwake.js";
 import { isAbusive } from "./moderation/filter.js";
 import { Matchmaker, type StoredRoom } from "./matchmaker.js";
 
 const PORT = Number(process.env.PORT) || 4000;
 const MONGODB_URI = process.env.MONGODB_URI ?? "mongodb://127.0.0.1:27017/ngcstrangers";
-const CLIENT_ORIGINS = (process.env.CLIENT_ORIGIN ?? "http://localhost:3000")
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);
+/** Sites allowed to use this server. The live one always is; add others in CLIENT_ORIGIN, separated by commas. */
+const CLIENT_ORIGINS = [
+  ...new Set([
+    "https://ngcstrangers.vercel.app",
+    ...(process.env.CLIENT_ORIGIN ?? "http://localhost:3000")
+      .split(",")
+      .map((s) => s.trim().replace(/\/+$/, ""))
+      .filter(Boolean),
+  ]),
+];
 
 /** Messages on their way to the database. Files here only exist for about a second. */
 const JOURNAL_DIR = process.env.JOURNAL_DIR ?? fileURLToPath(new URL("../data/journal", import.meta.url));
@@ -47,7 +54,7 @@ app.use("/api/friends", friends.router);
 // ---------- REST: saved chats ----------
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, online: io.engine.clientsCount });
+  res.json({ ok: true, online: online.size });
 });
 
 // What a backup code holds, shown before switching to it.
@@ -104,12 +111,38 @@ app.delete("/api/chats/:id", async (req, res) => {
 // ---------- Socket.IO: presence, matching, chat ----------
 
 let onlineBroadcastTimer: NodeJS.Timeout | null = null;
+/**
+ * Who's here, by person: several tabs count once, and someone who reloads is still here (their old connection and
+ * the new one overlap, or there's a short gap between them).
+ */
+const online = new Map<string, { connections: number; leaving?: NodeJS.Timeout }>();
+const ONLINE_GRACE_MS = 5000;
+let lastBroadcast = 0;
+
+function trackOnline(socket: Socket) {
+  const id = socket.data.clientId as string;
+  const person = online.get(id) ?? { connections: 0 };
+  clearTimeout(person.leaving);
+  person.connections++;
+  online.set(id, person);
+  broadcastOnline();
+  socket.on("disconnect", () => {
+    if (--person.connections) return;
+    person.leaving = setTimeout(() => {
+      online.delete(id);
+      broadcastOnline();
+    }, ONLINE_GRACE_MS).unref();
+  });
+}
+
 function broadcastOnline() {
   // Batch bursts of connects/disconnects into one update.
   if (onlineBroadcastTimer) return;
   onlineBroadcastTimer = setTimeout(() => {
     onlineBroadcastTimer = null;
-    io.emit("online", io.engine.clientsCount);
+    if (online.size === lastBroadcast) return;
+    lastBroadcast = online.size;
+    io.emit("online", online.size);
   }, 250);
 }
 
@@ -123,8 +156,8 @@ io.use((socket, next) => {
 });
 
 io.on("connection", (socket) => {
-  socket.emit("online", io.engine.clientsCount);
-  broadcastOnline();
+  trackOnline(socket);
+  socket.emit("online", online.size);
 
   // Simple flood guard: at most 8 messages per 3 seconds.
   let windowStart = Date.now();
@@ -252,7 +285,6 @@ io.on("connection", (socket) => {
 
   socket.on("disconnect", () => {
     matchmaker.disconnect(socket.id);
-    broadcastOnline();
   });
 });
 
@@ -317,4 +349,5 @@ server.listen(PORT, () => {
   journalOpened();
   console.log(`ngcstrangers server on http://localhost:${PORT}`);
   console.log(`Allowed origins: ${CLIENT_ORIGINS.join(", ")}`);
+  keepAwake();
 });
