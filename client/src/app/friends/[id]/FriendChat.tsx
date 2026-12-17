@@ -1,0 +1,488 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { use, useCallback, useEffect, useRef, useState } from "react";
+import { BackIcon, DotsIcon, HomeIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
+import { Composer } from "@/components/chat/Composer";
+import { MessageRow, SystemNote } from "@/components/chat/MessageRow";
+import { FriendAvatar } from "@/components/friends/Avatar";
+import { MenuAction, MenuPopover } from "@/components/MenuPopover";
+import { Sheet } from "@/components/Sheet";
+import { failText, type ChatMessage } from "@/lib/chat";
+import {
+  defaultFriendName,
+  getFriend,
+  removeFriend,
+  setFriendName,
+  useFriendNames,
+  type FriendMessage,
+} from "@/lib/friends";
+import { BACK, navOptions } from "@/lib/nav";
+import { notify } from "@/lib/notify";
+import { getPrefs } from "@/lib/prefs";
+import { getSocket, useConnected } from "@/lib/socket";
+import { playSound, unlockAudio } from "@/lib/sound";
+import { useStickToBottom } from "@/lib/useStickToBottom";
+
+type Incoming = FriendMessage & { tempId?: string };
+/** `key` survives the temp-id → real-id swap; `fresh` marks live messages so they animate in. */
+type Line = ChatMessage & { key?: string; fresh?: boolean };
+
+const draftKey = (id: string) => `ngc_draft_${id}`;
+const readDraft = (id: string) => {
+  try {
+    return localStorage.getItem(draftKey(id)) ?? "";
+  } catch {
+    return "";
+  }
+};
+const writeDraft = (id: string, text: string) => {
+  try {
+    if (text) localStorage.setItem(draftKey(id), text);
+    else localStorage.removeItem(draftKey(id));
+  } catch {}
+};
+
+const toLine = (m: FriendMessage): ChatMessage => ({
+  id: m.id,
+  from: m.from === "me" ? "me" : "stranger",
+  text: m.text,
+  at: m.at,
+  status: m.from === "me" ? "sent" : undefined,
+  replyTo: m.replyTo && { ...m.replyTo, from: m.replyTo.from === "me" ? "me" : "stranger" },
+  reactions: m.reactions && { me: m.reactions.me, stranger: m.reactions.friend },
+});
+
+let tempCounter = 0;
+
+export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
+  const id = use(idPromise);
+  const router = useRouter();
+  const names = useFriendNames();
+  const connected = useConnected();
+
+  const [meta, setMeta] = useState<{ since: string; online: boolean } | null>(null);
+  const [messages, setMessages] = useState<Line[]>([]);
+  const [theirLastRead, setTheirLastRead] = useState<string | null>(null);
+  const [typing, setTyping] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [removed, setRemoved] = useState(false);
+  const [draft, setDraft] = useState("");
+  // Restore the unsent draft for this friend (kept across reloads and visits).
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is only readable after mount
+    setDraft(readDraft(id));
+  }, [id]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [sheet, setSheet] = useState<"rename" | "remove" | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const jumpTo = (msgId: string) => {
+    document.getElementById(`msg-${msgId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightId(msgId);
+    clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlightId(null), 1800);
+  };
+  const [renameValue, setRenameValue] = useState("");
+
+  const messagesRef = useRef<Line[]>([]);
+  const lastReadSent = useRef<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const typingSent = useRef(false);
+  const lastTypingPing = useRef(0);
+  const typingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const theirTypingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const name = names[id] ?? (meta ? defaultFriendName(meta.since) : "Friend");
+  const nameRef = useRef(name);
+  useEffect(() => {
+    nameRef.current = name;
+  }, [name]);
+
+  const load = useCallback(() => {
+    getFriend(id)
+      .then((d) => {
+        setMeta({ since: d.since, online: d.online });
+        setMessages(d.messages.map(toLine));
+        setTheirLastRead(d.theirLastRead);
+        setError(null);
+      })
+      .catch((e: Error) => setError(e.message));
+  }, [id]);
+
+  /** Tell the friend we've read up to their latest message (only while visible). */
+  const markRead = useCallback(() => {
+    if (document.visibilityState !== "visible") return;
+    const last = messagesRef.current.findLast((m) => m.from === "stranger");
+    if (last && last.id !== lastReadSent.current) {
+      lastReadSent.current = last.id;
+      getSocket().emit("dm_read", id);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+    markRead();
+  }, [messages, markRead]);
+
+  useEffect(() => {
+    load();
+    const socket = getSocket();
+
+    const onDm = ({ friendId, msg }: { friendId: string; msg: Incoming }) => {
+      if (friendId !== id) return;
+      const { tempId, ...m } = msg;
+      const line: Line = { ...toLine(m), fresh: true };
+      setMessages((prev) => {
+        if (prev.some((x) => x.id === line.id)) return prev;
+        const i = tempId ? prev.findIndex((x) => x.id === tempId) : -1;
+        if (i === -1) return [...prev, line];
+        const next = prev.slice();
+        next[i] = { ...line, key: prev[i].key ?? prev[i].id };
+        return next;
+      });
+      if (m.from === "friend") {
+        setTyping(false);
+        if (getPrefs().sound) playSound("message");
+        notify(`${nameRef.current}: ${m.text.slice(0, 120)}`);
+      }
+    };
+    const onFailed = ({ friendId, tempId, reason }: { friendId: string; tempId: string; reason: string }) => {
+      if (friendId === id)
+        setMessages((prev) => prev.map((x) => (x.id === tempId ? { ...x, status: "failed", failReason: reason } : x)));
+    };
+    const onTyping = ({ friendId, typing: t }: { friendId: string; typing: boolean }) => {
+      if (friendId !== id) return;
+      clearTimeout(theirTypingTimer.current);
+      setTyping(t);
+      if (t) theirTypingTimer.current = setTimeout(() => setTyping(false), 6000);
+    };
+    const onRead = ({ friendId, at }: { friendId: string; at: string }) => {
+      if (friendId === id) setTheirLastRead(at);
+    };
+    const onPresence = ({ friendId, online }: { friendId: string; online: boolean }) => {
+      if (friendId === id) setMeta((m) => (m ? { ...m, online } : m));
+    };
+    const onRemoved = ({ friendId }: { friendId: string }) => {
+      if (friendId === id) setRemoved(true);
+    };
+
+    socket.on("dm", onDm);
+    socket.on("dm_failed", onFailed);
+    socket.on("dm_typing", onTyping);
+    socket.on("dm_read", onRead);
+    socket.on("friend_presence", onPresence);
+    socket.on("friend_removed", onRemoved);
+    socket.on("connect", load); // catch up on anything missed while offline
+    document.addEventListener("visibilitychange", markRead);
+    window.addEventListener("focus", markRead);
+    window.addEventListener("pointerdown", unlockAudio, { once: true });
+    return () => {
+      socket.off("dm", onDm);
+      socket.off("dm_failed", onFailed);
+      socket.off("dm_typing", onTyping);
+      socket.off("dm_read", onRead);
+      socket.off("friend_presence", onPresence);
+      socket.off("friend_removed", onRemoved);
+      socket.off("connect", load);
+      document.removeEventListener("visibilitychange", markRead);
+      window.removeEventListener("focus", markRead);
+      window.removeEventListener("pointerdown", unlockAudio);
+      clearTimeout(typingTimer.current);
+      clearTimeout(theirTypingTimer.current);
+    };
+  }, [id, load, markRead]);
+
+  // Keep the newest message in view unless the user scrolled up.
+  const count = messages.length;
+  const atBottom = useStickToBottom(scrollRef, count);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || count === 0) return;
+    if (atBottom.current || messagesRef.current.at(-1)?.from === "me") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+  }, [count, atBottom]);
+
+  const stopTyping = useCallback(() => {
+    clearTimeout(typingTimer.current);
+    if (typingSent.current) {
+      typingSent.current = false;
+      getSocket().emit("dm_typing", { friendId: id, typing: false });
+    }
+  }, [id]);
+
+  const onDraftChange = (value: string) => {
+    setDraft(value);
+    writeDraft(id, value);
+    if (!value.trim()) return stopTyping();
+    const now = Date.now();
+    if (!typingSent.current || now - lastTypingPing.current > 2000) {
+      typingSent.current = true;
+      lastTypingPing.current = now;
+      getSocket().emit("dm_typing", { friendId: id, typing: true });
+    }
+    clearTimeout(typingTimer.current);
+    typingTimer.current = setTimeout(stopTyping, 4000);
+  };
+
+  const send = () => {
+    const text = draft.trim();
+    if (!text || removed || !meta || !getSocket().connected) return;
+    const tempId = `tmp-${Date.now().toString(36)}-${++tempCounter}`;
+    setMessages((prev) => [
+      ...prev,
+      { id: tempId, key: tempId, fresh: true, from: "me", text, at: new Date().toISOString(), status: "sending" },
+    ]);
+    getSocket().emit("dm_send", { friendId: id, text, tempId });
+    setDraft("");
+    writeDraft(id, "");
+    stopTyping();
+  };
+
+  const confirmRemove = async () => {
+    try {
+      await removeFriend(id);
+      writeDraft(id, "");
+      router.push("/", navOptions("/"));
+    } catch {
+      setError("Couldn't remove this friend. Try again.");
+      setSheet(null);
+    }
+  };
+
+  // Seen / Sent under my latest message.
+  const lastMine = messages.findLastIndex((m) => m.from === "me" && m.status !== "failed");
+  const receipt = (i: number) => {
+    if (i !== lastMine) return null;
+    const m = messages[i];
+    if (m.status === "sending") return "Sending…";
+    return theirLastRead && new Date(theirLastRead) >= new Date(m.at) ? "Seen" : "Sent";
+  };
+
+  const status = removed
+    ? "No longer friends"
+    : !connected
+      ? "Reconnecting…"
+      : typing
+        ? "Typing…"
+        : meta?.online
+          ? "Online"
+          : "Offline";
+
+  return (
+    <div className="flex h-dvh flex-col bg-[radial-gradient(var(--dot)_1px,transparent_1px)] bg-size-[22px_22px]">
+      <header className={`px-3 pt-3 sm:px-4 ${menuOpen ? "relative z-50" : ""}`}>
+        <div className="relative mx-auto flex w-full max-w-3xl items-center gap-2 rounded-[28px] border border-line bg-surface/85 py-2.5 pr-3 pl-2 shadow-lg shadow-black/20 backdrop-blur">
+          <Link
+            href="/"
+            transitionTypes={BACK}
+            aria-label="Back"
+            className="flex size-10 shrink-0 items-center justify-center rounded-full text-fg-2 hover:bg-fg/5"
+          >
+            <BackIcon />
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              setRenameValue(names[id] ?? "");
+              setSheet("rename");
+            }}
+            className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-1 text-left"
+            title="Rename"
+          >
+            <FriendAvatar id={id} name={name} online={removed ? undefined : meta?.online} />
+            <span className="min-w-0">
+              <span className="block truncate font-semibold">{name}</span>
+              <span
+                className={`block text-sm ${!connected ? "text-warn-fg" : typing ? "text-accent-fg" : meta?.online ? "text-ok-fg" : "text-muted"}`}
+              >
+                {meta ? status : "…"}
+              </span>
+            </span>
+          </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-label="Menu"
+              aria-expanded={menuOpen}
+              className={`flex size-10 items-center justify-center rounded-full text-fg-2 transition hover:bg-fg/5 ${
+                menuOpen ? "bg-fg/10" : ""
+              }`}
+            >
+              <DotsIcon />
+            </button>
+            <MenuPopover open={menuOpen} onClose={() => setMenuOpen(false)} label="Friend menu">
+              {!removed && (
+                <MenuAction
+                  onSelect={() => {
+                    setRenameValue(names[id] ?? "");
+                    setSheet("rename");
+                  }}
+                >
+                  <PencilIcon className="size-5 text-muted" /> Rename
+                </MenuAction>
+              )}
+              {!removed && (
+                <MenuAction className="text-danger-fg" onSelect={() => setSheet("remove")}>
+                  <TrashIcon /> Remove friend
+                </MenuAction>
+              )}
+              {!removed && <div className="mx-3 my-1.5 h-px bg-line-strong" />}
+              <MenuAction onSelect={() => router.push("/", navOptions("/"))}>
+                <HomeIcon className="size-5 text-muted" /> Home
+              </MenuAction>
+            </MenuPopover>
+          </div>
+        </div>
+      </header>
+
+      <main ref={scrollRef} className="flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pt-5 pb-1">
+          {error && !meta ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+              <p className="text-danger-fg">{error}</p>
+              <Link href="/" transitionTypes={BACK} className="rounded-full bg-surface-2 px-5 py-2.5 font-semibold">
+                Go home
+              </Link>
+            </div>
+          ) : !meta ? (
+            <p className="py-10 text-center text-muted">Loading…</p>
+          ) : (
+            <>
+              <SystemNote>
+                Friends since{" "}
+                {new Date(meta.since).toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" })}
+              </SystemNote>
+              {messages.map((m, i) => {
+                const r = receipt(i);
+                const prev = messages[i - 1];
+                const groupFirst = !(prev && prev.from === m.from && !receipt(i - 1));
+                return (
+                  <div key={m.key ?? m.id} className={groupFirst ? "mt-3" : "mt-0.5"}>
+                    <MessageRow
+                      msg={m}
+                      interactive={false}
+                      groupFirst={groupFirst}
+                      animate={!!m.fresh}
+                      highlighted={highlightId === m.id}
+                      onJumpTo={jumpTo}
+                      theirName={name}
+                    />
+                    {m.status === "failed" && (
+                      <p className="mt-1 pr-2 text-right text-xs font-medium text-danger-fg [animation:fade-in_200ms_ease-out]">
+                        {failText(m.failReason)}
+                      </p>
+                    )}
+                    {r && (
+                      <p
+                        key={r}
+                        className={`mt-1 pr-2 text-right text-xs font-semibold [animation:fade-in_250ms_ease-out] ${
+                          r === "Seen" ? "text-accent-fg" : "text-subtle"
+                        }`}
+                      >
+                        {r}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {removed && (
+                <div className="mt-3">
+                  <SystemNote tone="alert">This friendship was removed.</SystemNote>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </main>
+
+      <Composer
+        ref={inputRef}
+        draft={draft}
+        onDraftChange={onDraftChange}
+        onSend={send}
+        enabled={!!meta && !removed && connected}
+        placeholder={removed ? "You're no longer friends" : connected ? `Message ${name}` : "You're offline"}
+        replyTo={null}
+        onCancelReply={() => {}}
+        typingName={typing && !removed && connected ? name : null}
+      />
+
+      {sheet === "rename" && (
+        <Sheet onClose={() => setSheet(null)} label="Rename friend">
+          {(close) => (
+            <>
+              <h2 className="text-lg font-semibold">Rename friend</h2>
+              <p className="mt-1 text-sm text-muted">Only you see this name, and only on this device.</p>
+              <form
+                className="mt-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setFriendName(id, renameValue);
+                  close();
+                }}
+              >
+                <input
+                  autoFocus
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  maxLength={40}
+                  placeholder={meta ? defaultFriendName(meta.since) : "Name"}
+                  className="w-full rounded-2xl border border-line-strong bg-surface-2/50 px-4 py-3 text-[15px] outline-none placeholder:text-subtle focus:border-violet-500"
+                />
+                <div className="mt-4 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={close}
+                    className="rounded-2xl bg-surface-2 py-3 font-semibold hover:bg-surface-3"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-2xl bg-linear-to-r from-violet-600 to-fuchsia-600 py-3 font-semibold text-white"
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
+        </Sheet>
+      )}
+
+      {sheet === "remove" && (
+        <Sheet onClose={() => setSheet(null)} label="Remove friend">
+          {(close) => (
+            <>
+              <h2 className="text-lg font-semibold">Remove {name}?</h2>
+              <p className="mt-1 text-sm text-muted">
+                You&apos;ll both lose this conversation and won&apos;t be able to message each other again.
+              </p>
+              <div className="mt-5 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={close}
+                  className="rounded-2xl bg-surface-2 py-3 font-semibold hover:bg-surface-3"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmRemove}
+                  className="rounded-2xl bg-rose-600 py-3 font-semibold text-white hover:bg-rose-500"
+                >
+                  Remove
+                </button>
+              </div>
+            </>
+          )}
+        </Sheet>
+      )}
+    </div>
+  );
+}

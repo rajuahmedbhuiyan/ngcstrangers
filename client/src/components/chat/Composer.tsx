@@ -1,0 +1,130 @@
+"use client";
+
+import { useRef } from "react";
+import { whoLabel, type Quote } from "@/lib/chat";
+import { useTypeToFocus } from "@/lib/useTypeToFocus";
+import { CloseIcon, SendIcon } from "./Icons";
+import { TypingIndicator } from "./MessageRow";
+
+interface Props {
+  ref?: React.Ref<HTMLTextAreaElement>;
+  draft: string;
+  onDraftChange: (v: string) => void;
+  onSend: () => void;
+  enabled: boolean;
+  placeholder: string;
+  replyTo: Quote | null;
+  onCancelReply: () => void;
+  /** Tapping the reply preview shows the original message. */
+  onShowReply?: (id: string) => void;
+  /** Who is typing right now, shown just above the input. */
+  typingName?: string | null;
+  /** Omit for a composer without the Skip/Next button (friend chats). */
+  skipLabel?: string;
+  skipTone?: "default" | "danger" | "primary";
+  onSkip?: () => void;
+}
+
+export function Composer({
+  ref,
+  draft,
+  onDraftChange,
+  onSend,
+  enabled,
+  placeholder,
+  replyTo,
+  onCancelReply,
+  onShowReply,
+  typingName,
+  skipLabel,
+  skipTone,
+  onSkip,
+}: Props) {
+  const formRef = useRef<HTMLFormElement>(null);
+  useTypeToFocus(formRef, enabled);
+
+  const skipClass =
+    skipTone === "danger"
+      ? "bg-rose-600 text-white hover:bg-rose-500"
+      : skipTone === "primary"
+        ? "bg-fg text-bg hover:opacity-90"
+        : "bg-surface-2 text-fg hover:bg-surface-3";
+
+  return (
+    <footer className="px-3 pb-3 sm:px-4" style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}>
+      <div className="mx-auto w-full max-w-3xl">
+        {/* Fixed height, so messages don't jump when typing starts and stops */}
+        <div className="flex h-7 items-center px-5">{typingName && <TypingIndicator name={typingName} />}</div>
+        {replyTo && (
+          <div className="mb-2 flex items-center gap-1 rounded-3xl border border-line bg-surface/90 p-1.5 pr-3 [animation:fade-up_180ms_ease-out]">
+            <button
+              type="button"
+              onClick={() => replyTo.id && onShowReply?.(replyTo.id)}
+              title="Show message"
+              className="min-w-0 flex-1 rounded-[18px] px-2.5 py-1 text-left transition-colors hover:bg-fg/5 active:bg-fg/10"
+            >
+              <span className="block border-l-[3px] border-violet-400 pl-3">
+                <span className="block text-xs font-semibold text-accent-fg">Replying to {whoLabel(replyTo.from)}</span>
+                <span className="block truncate text-sm text-fg-2">{replyTo.text}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onCancelReply}
+              aria-label="Cancel reply"
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-fg/5 hover:text-fg"
+            >
+              <CloseIcon />
+            </button>
+          </div>
+        )}
+
+        <form
+          ref={formRef}
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSend();
+          }}
+          className="flex items-end gap-2 rounded-[30px] border border-line-strong bg-surface/90 p-1.5 shadow-lg shadow-black/30 backdrop-blur"
+        >
+          {skipLabel && onSkip && (
+            <button
+              type="button"
+              onClick={onSkip}
+              title="Esc"
+              className={`h-12 shrink-0 rounded-full px-5 font-semibold transition ${skipClass}`}
+            >
+              {skipLabel}
+            </button>
+          )}
+          <textarea
+            ref={ref}
+            value={draft}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              // While a Bangla keyboard is still composing a word, Enter confirms the word (229 is Safari's signal).
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                onSend();
+              }
+            }}
+            rows={1}
+            maxLength={1000}
+            disabled={!enabled}
+            placeholder={placeholder}
+            className="max-h-32 min-h-12 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none placeholder:text-subtle disabled:cursor-not-allowed disabled:opacity-60"
+          />
+          <button
+            type="submit"
+            disabled={!enabled || !draft.trim()}
+            aria-label="Send"
+            className="flex size-12 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-violet-600 to-fuchsia-600 text-white transition hover:brightness-110 disabled:opacity-35"
+          >
+            <SendIcon />
+          </button>
+        </form>
+      </div>
+    </footer>
+  );
+}

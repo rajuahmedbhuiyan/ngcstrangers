@@ -1,0 +1,241 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { REACTIONS, whoLabel, type ChatMessage } from "@/lib/chat";
+import { MessageText } from "./MessageText";
+import { ReplyIcon } from "./Icons";
+
+const SWIPE_TRIGGER = 56;
+
+interface Props {
+  msg: ChatMessage;
+  /** false in the read-only saved-chat view */
+  interactive?: boolean;
+  active?: boolean;
+  barBelow?: boolean;
+  highlighted?: boolean;
+  onOpenActions?: (id: string, el: HTMLElement) => void;
+  onReact?: (id: string, emoji: string) => void;
+  onReply?: (msg: ChatMessage) => void;
+  onJumpTo?: (id: string) => void;
+  /** What to call the other person in quotes (default "Stranger"). */
+  theirName?: string;
+  /** First bubble of a run from the same sender (rounder top corner on their side). */
+  groupFirst?: boolean;
+  /** Play the arrival animation (only for messages that arrive live). */
+  animate?: boolean;
+}
+
+function ReactionBadge({ reactions, mine, onClick }: { reactions: ChatMessage["reactions"]; mine: boolean; onClick?: () => void }) {
+  const list = Object.values(reactions ?? {}).filter(Boolean) as string[];
+  if (list.length === 0) return null;
+  const same = list.length === 2 && list[0] === list[1];
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      key={list.join("")}
+      className={`absolute -bottom-3.5 ${mine ? "left-2" : "right-2"} flex items-center gap-0.5 rounded-full border-2 border-bg bg-surface-2 px-1.5 py-0.5 text-[13px] leading-none shadow-sm [animation:pop_260ms_ease-out]`}
+    >
+      {same ? (
+        <>
+          {list[0]}
+          <span className="text-xs text-fg-2">2</span>
+        </>
+      ) : (
+        list.join("")
+      )}
+    </button>
+  );
+}
+
+export function MessageRow({
+  msg,
+  interactive = true,
+  active = false,
+  barBelow = false,
+  highlighted = false,
+  onOpenActions,
+  onReact,
+  onReply,
+  onJumpTo,
+  theirName,
+  groupFirst = true,
+  animate = false,
+}: Props) {
+  const mine = msg.from === "me";
+  const failed = msg.status === "failed";
+  const hasReactions = Object.values(msg.reactions ?? {}).some(Boolean);
+  const canAct = interactive && !msg.status?.match(/sending|failed/);
+
+  // Swipe right to reply (touch devices).
+  const [dx, setDx] = useState(0);
+  const touch = useRef<{ x: number; y: number; locked: boolean | null } | null>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+
+  const open = () => {
+    if (canAct && bubbleRef.current) onOpenActions?.(msg.id, bubbleRef.current);
+  };
+
+  return (
+    <div
+      id={`msg-${msg.id}`}
+      className={`group flex items-center gap-2 ${mine ? "flex-row-reverse" : ""} ${hasReactions ? "mb-3.5" : ""} ${
+        active ? "relative z-30" : ""
+      }`}
+      style={
+        animate
+          ? { animation: `${mine ? "msg-in-right" : "msg-in-left"} 220ms cubic-bezier(0.2, 0.8, 0.2, 1)` }
+          : undefined
+      }
+    >
+      <div
+        className="relative max-w-[78%] sm:max-w-[65%]"
+        style={dx ? { transform: `translateX(${dx}px)` } : { transition: "transform 150ms" }}
+        onTouchStart={(e) => {
+          if (!canAct) return;
+          touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, locked: null };
+        }}
+        onTouchMove={(e) => {
+          const t = touch.current;
+          if (!t) return;
+          const ddx = e.touches[0].clientX - t.x;
+          const ddy = e.touches[0].clientY - t.y;
+          if (t.locked === null && (Math.abs(ddx) > 8 || Math.abs(ddy) > 8)) t.locked = Math.abs(ddx) > Math.abs(ddy);
+          if (t.locked) setDx(Math.max(0, Math.min(ddx, 80)));
+        }}
+        onTouchEnd={() => {
+          if (dx >= SWIPE_TRIGGER) onReply?.(msg);
+          touch.current = null;
+          setDx(0);
+        }}
+      >
+        {dx > 0 && (
+          <span
+            className="absolute top-1/2 -left-9 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-surface-2 text-accent-fg"
+            style={{ opacity: Math.min(dx / SWIPE_TRIGGER, 1) }}
+          >
+            <ReplyIcon className="size-4" />
+          </span>
+        )}
+
+        {active && (
+          <div
+            className={`absolute z-40 flex items-center gap-0.5 rounded-full border border-line-strong bg-surface p-1.5 shadow-2xl shadow-black/50 [animation:bar-in_180ms_cubic-bezier(0.2,0.8,0.2,1)] ${
+              barBelow ? "top-full mt-2" : "bottom-full mb-2"
+            } ${mine ? "right-0 origin-bottom-right" : "left-0 origin-bottom-left"}`}
+          >
+            {REACTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => onReact?.(msg.id, emoji)}
+                className={`flex size-10 items-center justify-center rounded-full text-2xl transition-transform duration-150 hover:scale-125 active:scale-95 ${
+                  msg.reactions?.me === emoji ? "bg-fg/15" : ""
+                }`}
+              >
+                {emoji}
+              </button>
+            ))}
+            <span className="mx-1 h-7 w-px bg-fg/10" />
+            <button
+              type="button"
+              onClick={() => onReply?.(msg)}
+              aria-label="Reply"
+              className="flex size-10 items-center justify-center rounded-full text-accent-fg transition hover:bg-fg/10"
+            >
+              <ReplyIcon />
+            </button>
+          </div>
+        )}
+
+        <div
+          ref={bubbleRef}
+          onClick={open}
+          className={`rounded-[20px] px-3.5 py-2 text-[15px] leading-[1.45] break-words whitespace-pre-wrap transition-[box-shadow,opacity] duration-200 ${
+            canAct ? "cursor-pointer select-none sm:select-text" : ""
+          } ${
+            mine
+              ? `rounded-br-md bg-linear-to-br from-violet-600 to-fuchsia-600 text-white shadow-sm shadow-violet-950/30 ${
+                  groupFirst ? "" : "rounded-tr-md"
+                }`
+              : `rounded-bl-md bg-surface-2 text-fg ${groupFirst ? "" : "rounded-tl-md"}`
+          } ${msg.status === "sending" ? "opacity-70" : ""} ${failed ? "opacity-60 ring-1 ring-rose-400/70" : ""} ${
+            active || highlighted ? "ring-2 ring-violet-300/80 ring-offset-2 ring-offset-bg" : ""
+          }`}
+        >
+          {msg.replyTo && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (msg.replyTo?.id) onJumpTo?.(msg.replyTo.id);
+              }}
+              className={`mt-0.5 mb-1.5 block w-full min-w-24 rounded-xl border-l-[3px] px-3 py-1.5 text-left text-[13px] transition-opacity hover:opacity-90 ${
+                mine ? "border-white/70 bg-white/15" : "border-violet-400 bg-fg/5"
+              }`}
+            >
+              <span className="block text-xs font-semibold opacity-90">{(msg.replyTo.from === "stranger" && theirName) || whoLabel(msg.replyTo.from)}</span>
+              <span className="line-clamp-2 opacity-85">{msg.replyTo.text}</span>
+            </button>
+          )}
+          <MessageText text={msg.text} />
+        </div>
+
+        <ReactionBadge reactions={msg.reactions} mine={mine} onClick={interactive ? open : undefined} />
+      </div>
+
+      {canAct && (
+        <div className="hidden items-center gap-1 opacity-0 transition group-hover:opacity-100 sm:flex">
+          <button
+            type="button"
+            onClick={() => onReply?.(msg)}
+            aria-label="Reply"
+            className="flex size-8 items-center justify-center rounded-full bg-surface-2/80 text-muted hover:text-fg"
+          >
+            <ReplyIcon className="size-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TypingIndicator({ name = "Stranger" }: { name?: string }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2.5 text-[13px] text-muted [animation:fade-up_200ms_ease-out]" role="status">
+      <span className="flex items-center gap-1">
+        {[0, 160, 320].map((d) => (
+          <span
+            key={d}
+            className="size-1.5 rounded-full bg-muted [animation:typing-dot_1.2s_ease-in-out_infinite]"
+            style={{ animationDelay: `${d}ms` }}
+          />
+        ))}
+      </span>
+      <span className="truncate">{name} is typing</span>
+    </div>
+  );
+}
+
+export function AwayNotice() {
+  return (
+    <div className="mt-2 flex justify-center py-1 [animation:fade-up_220ms_ease-out]" role="status">
+      <p className="rounded-full border border-amber-400/15 bg-amber-500/10 px-4 py-2 text-sm text-warn-fg">
+        Stranger&apos;s connection dropped. Waiting for them to come back…
+      </p>
+    </div>
+  );
+}
+
+export function SystemNote({ children, tone = "muted" }: { children: React.ReactNode; tone?: "muted" | "alert" }) {
+  return (
+    <p
+      className={`py-2.5 text-center text-[13px] [animation:fade-up_240ms_ease-out] ${
+        tone === "alert" ? "font-medium text-danger-fg" : "text-muted"
+      }`}
+    >
+      {children}
+    </p>
+  );
+}

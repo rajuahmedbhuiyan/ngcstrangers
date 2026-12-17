@@ -1,0 +1,320 @@
+import "dotenv/config";
+import http from "node:http";
+import { fileURLToPath } from "node:url";
+import express from "express";
+import cors from "cors";
+import mongoose from "mongoose";
+import { Server } from "socket.io";
+import { Block } from "./models/Block.js";
+import { Chat } from "./models/Chat.js";
+import { Friendship } from "./models/Friendship.js";
+import { LiveRoom } from "./models/LiveRoom.js";
+import { REPORT_REASONS, Report } from "./models/Report.js";
+import { Journal } from "./archive/journal.js";
+import { closeInterrupted, writeEntries } from "./archive/store.js";
+import { CLIENT_ID_RE, ownerFrom } from "./auth.js";
+import { createFriends } from "./friends.js";
+import { isAbusive } from "./moderation/filter.js";
+import { Matchmaker, type StoredRoom } from "./matchmaker.js";
+
+const PORT = Number(process.env.PORT) || 4000;
+const MONGODB_URI = process.env.MONGODB_URI ?? "mongodb://127.0.0.1:27017/ngcstrangers";
+const CLIENT_ORIGINS = (process.env.CLIENT_ORIGIN ?? "http://localhost:3000")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+/** Messages on their way to the database. Files here only exist for about a second. */
+const JOURNAL_DIR = process.env.JOURNAL_DIR ?? fileURLToPath(new URL("../data/journal", import.meta.url));
+const startedAt = new Date();
+
+const MAX_MESSAGE_LENGTH = 1000;
+
+const app = express();
+app.use(cors({ origin: CLIENT_ORIGINS }));
+app.use(express.json());
+
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: CLIENT_ORIGINS } });
+const friends = createFriends(io);
+const matchmaker = new Matchmaker(io, friends, (entry) => journal?.add(entry));
+/** Saves every chat to the database in the background. Opened once the port is ours, so no other server shares its files. */
+let journal: Journal | null = null;
+let journalOpened = () => {};
+const journalReady = new Promise<void>((resolve) => (journalOpened = resolve));
+app.use("/api/friends", friends.router);
+
+// ---------- REST: saved chats ----------
+
+app.get("/health", (_req, res) => {
+  res.json({ ok: true, online: io.engine.clientsCount });
+});
+
+// What a backup code holds, shown before switching to it.
+app.get("/api/me", async (req, res) => {
+  const ownerId = ownerFrom(req);
+  if (!ownerId) return void res.status(400).json({ error: "Missing client id" });
+  const [friends, savedChats] = await Promise.all([
+    Friendship.countDocuments({ members: ownerId }),
+    Chat.countDocuments({ ownerId }),
+  ]);
+  res.json({ friends, savedChats });
+});
+
+app.get("/api/chats", async (req, res) => {
+  const ownerId = ownerFrom(req);
+  if (!ownerId) return void res.status(400).json({ error: "Missing client id" });
+  const chats = await Chat.find({ ownerId })
+    .sort({ updatedAt: -1 })
+    .select({ messages: { $slice: -1 }, createdAt: 1, updatedAt: 1 })
+    .lean();
+  const counts = await Chat.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
+    { $match: { ownerId } },
+    { $project: { count: { $size: "$messages" } } },
+  ]);
+  const countById = new Map(counts.map((c) => [String(c._id), c.count]));
+  res.json(
+    chats.map((c) => ({
+      id: String(c._id),
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      messageCount: countById.get(String(c._id)) ?? 0,
+      lastMessage: c.messages[0] ?? null,
+    })),
+  );
+});
+
+app.get("/api/chats/:id", async (req, res) => {
+  const ownerId = ownerFrom(req);
+  if (!ownerId) return void res.status(400).json({ error: "Missing client id" });
+  if (!mongoose.isValidObjectId(req.params.id)) return void res.status(404).json({ error: "Not found" });
+  const chat = await Chat.findOne({ _id: req.params.id, ownerId }).lean();
+  if (!chat) return void res.status(404).json({ error: "Not found" });
+  res.json({ id: String(chat._id), createdAt: chat.createdAt, updatedAt: chat.updatedAt, messages: chat.messages });
+});
+
+app.delete("/api/chats/:id", async (req, res) => {
+  const ownerId = ownerFrom(req);
+  if (!ownerId) return void res.status(400).json({ error: "Missing client id" });
+  if (!mongoose.isValidObjectId(req.params.id)) return void res.status(404).json({ error: "Not found" });
+  const result = await Chat.deleteOne({ _id: req.params.id, ownerId });
+  res.status(result.deletedCount ? 204 : 404).end();
+});
+
+// ---------- Socket.IO: presence, matching, chat ----------
+
+let onlineBroadcastTimer: NodeJS.Timeout | null = null;
+function broadcastOnline() {
+  // Batch bursts of connects/disconnects into one update.
+  if (onlineBroadcastTimer) return;
+  onlineBroadcastTimer = setTimeout(() => {
+    onlineBroadcastTimer = null;
+    io.emit("online", io.engine.clientsCount);
+  }, 250);
+}
+
+io.use((socket, next) => {
+  const clientId = socket.handshake.auth?.clientId;
+  if (typeof clientId !== "string" || !CLIENT_ID_RE.test(clientId)) {
+    return next(new Error("invalid client id"));
+  }
+  socket.data.clientId = clientId.toLowerCase();
+  next();
+});
+
+io.on("connection", (socket) => {
+  socket.emit("online", io.engine.clientsCount);
+  broadcastOnline();
+
+  // Simple flood guard: at most 8 messages per 3 seconds.
+  let windowStart = Date.now();
+  let sentInWindow = 0;
+
+  friends.attach(socket);
+
+  socket.on("find", () => matchmaker.find(socket));
+  socket.on("friend_respond", (yes: unknown) => void matchmaker.friendRespond(socket.id, yes === true));
+  socket.on("cancel", () => matchmaker.cancel(socket.id));
+  socket.on("leave", (forGood: unknown) => matchmaker.leave(socket.id, forGood === true));
+  socket.on("typing", (isTyping: unknown) => matchmaker.typing(socket.id, isTyping === true));
+
+  socket.on("message", (payload: unknown) => {
+    const { text: rawText, tempId: rawTempId, replyTo } = (payload ?? {}) as Record<string, unknown>;
+    if (typeof rawText !== "string") return;
+    const tempId = typeof rawTempId === "string" ? rawTempId.slice(0, 64) : "";
+    const replyToId = typeof replyTo === "string" ? replyTo.slice(0, 64) : null;
+    const fail = (reason: string) => socket.emit("message_failed", { tempId, reason });
+
+    const text = rawText.trim().slice(0, MAX_MESSAGE_LENGTH);
+    if (!text) return void fail("empty");
+    const now = Date.now();
+    if (now - windowStart > 3000) {
+      windowStart = now;
+      sentInWindow = 0;
+    }
+    if (++sentInWindow > 8) return void fail("rate_limited");
+    if (isAbusive(text)) return void fail("abusive");
+    if (!matchmaker.message(socket.id, text, tempId, replyToId)) fail("not_in_chat");
+  });
+
+  socket.on("seen", (messageId: unknown) => {
+    if (typeof messageId === "string") matchmaker.seen(socket.id, messageId);
+  });
+
+  socket.on("react", (payload: unknown) => {
+    const { messageId, emoji } = (payload ?? {}) as Record<string, unknown>;
+    if (typeof messageId !== "string") return;
+    matchmaker.react(socket.id, messageId, typeof emoji === "string" ? emoji : null);
+  });
+
+  // A reloaded / reconnected tab asks to get back into its chat.
+  socket.on("resume", async (token: unknown, ack: unknown) => {
+    if (typeof ack !== "function") return;
+    if (typeof token !== "string") return ack(null);
+    await bringBack(token);
+    if (socket.connected) ack(matchmaker.resume(socket, token));
+  });
+
+  // The Reconnect button, after a dropped connection ended the chat.
+  socket.on("reconnect_chat", async (token: unknown, ack: unknown) => {
+    if (typeof ack !== "function") return;
+    if (typeof token !== "string") return ack({ error: "gone" });
+    await bringBack(token);
+    if (socket.connected) ack(matchmaker.reconnect(socket, token));
+  });
+
+  // Block: end the chat and never match these two again.
+  socket.on("block", async (ack: unknown) => {
+    const reply = typeof ack === "function" ? (ack as (r: unknown) => void) : () => {};
+    const info = matchmaker.partnerInfo(socket.id);
+    if (!info) return reply({ ok: false, error: "No stranger to block" });
+    matchmaker.addBlock(info.myClientId, info.partnerClientId);
+    matchmaker.leave(socket.id);
+    reply({ ok: true });
+    Block.updateOne(
+      { blockerId: info.myClientId, blockedId: info.partnerClientId },
+      { $setOnInsert: { blockerId: info.myClientId, blockedId: info.partnerClientId } },
+      { upsert: true },
+    ).catch((err) => console.error("block save failed", err));
+  });
+
+  // Report: store it with recent messages as evidence, then block + end the chat.
+  socket.on("report", async (payload: unknown, ack: unknown) => {
+    const reply = typeof ack === "function" ? (ack as (r: unknown) => void) : () => {};
+    const { reason, details } = (payload ?? {}) as Record<string, unknown>;
+    if (typeof reason !== "string" || !(REPORT_REASONS as readonly string[]).includes(reason)) {
+      return reply({ ok: false, error: "Pick a reason" });
+    }
+    const info = matchmaker.partnerInfo(socket.id);
+    const transcript = matchmaker.transcriptFor(socket.id);
+    if (!info || !transcript) return reply({ ok: false, error: "No stranger to report" });
+    try {
+      await Report.create({
+        reporterId: info.myClientId,
+        reportedId: info.partnerClientId,
+        roomId: info.roomId,
+        reason: reason as (typeof REPORT_REASONS)[number],
+        details: typeof details === "string" ? details.trim().slice(0, 500) : undefined,
+        messages: transcript.messages.slice(-100).map(({ from, text, at }) => ({ from, text, at })),
+      });
+    } catch (err) {
+      console.error("report save failed", err);
+      return reply({ ok: false, error: "Could not send report. Try again." });
+    }
+    matchmaker.addBlock(info.myClientId, info.partnerClientId);
+    matchmaker.leave(socket.id);
+    Block.updateOne(
+      { blockerId: info.myClientId, blockedId: info.partnerClientId },
+      { $setOnInsert: { blockerId: info.myClientId, blockedId: info.partnerClientId } },
+      { upsert: true },
+    ).catch((err) => console.error("block save failed", err));
+    reply({ ok: true });
+  });
+
+  socket.on("save", async (ack: unknown) => {
+    const reply = typeof ack === "function" ? (ack as (r: unknown) => void) : () => {};
+    const transcript = matchmaker.transcriptFor(socket.id);
+    if (!transcript || transcript.messages.length === 0) {
+      return reply({ ok: false, error: "Nothing to save yet" });
+    }
+    try {
+      const chat = await Chat.findOneAndUpdate(
+        { ownerId: socket.data.clientId, roomId: transcript.roomId },
+        { $set: { messages: transcript.messages } },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
+      );
+      reply({ ok: true, id: String(chat._id) });
+    } catch (err) {
+      console.error("save failed", err);
+      reply({ ok: false, error: "Could not save chat" });
+    }
+  });
+
+  socket.on("disconnect", () => {
+    matchmaker.disconnect(socket.id);
+    broadcastOnline();
+  });
+});
+
+// ---------- Restarts: open chats are put away on shutdown and picked up again when someone returns ----------
+
+let bringingBack: Promise<unknown> = Promise.resolve();
+
+/** If this chat was put away by a restart, load it. One at a time, as both people usually return together. */
+function bringBack(token: string): Promise<unknown> {
+  if (matchmaker.has(token) || mongoose.connection.readyState === 0) return Promise.resolve();
+  const load = async () => {
+    if (matchmaker.has(token)) return;
+    const doc = await LiveRoom.findOneAndDelete({ tokens: token }).lean();
+    if (doc) matchmaker.restore(doc.data as StoredRoom);
+  };
+  const timeout = new Promise((resolve) => setTimeout(resolve, 5000));
+  bringingBack = bringingBack.then(() =>
+    Promise.race([load().catch((err) => console.error("restoring a chat failed", err)), timeout]),
+  );
+  return bringingBack;
+}
+
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  setTimeout(() => process.exit(0), 4000).unref();
+  io.close(); // clients reconnect by themselves
+  const rooms = matchmaker.snapshot();
+  const saved = journal?.finish().catch((err) => console.error("saving chat history failed", err));
+  try {
+    if (rooms.length && mongoose.connection.readyState === 1) {
+      await LiveRoom.insertMany(rooms.map((r) => ({ tokens: r.seats.map((s) => s.token), data: r })));
+    }
+  } catch (err) {
+    console.error("storing open chats failed", err);
+  }
+  await saved;
+  process.exit(0);
+}
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+
+// ---------- Start ----------
+
+mongoose
+  // Atlas gives a connection string without a database name; without one, everything would land in "test".
+  .connect(MONGODB_URI, /^[^/]+\/\/[^/]+\/[^?]/.test(MONGODB_URI) ? {} : { dbName: "ngcstrangers" })
+  .then(async () => {
+    console.log(`MongoDB connected (${mongoose.connection.host}/${mongoose.connection.name})`);
+    const blocks = await Block.find({}, { blockerId: 1, blockedId: 1 }).lean();
+    for (const b of blocks) matchmaker.addBlock(b.blockerId, b.blockedId);
+    if (blocks.length) console.log(`Loaded ${blocks.length} blocks`);
+    await journalReady;
+    await journal?.recovered;
+    await closeInterrupted(startedAt);
+  })
+  .catch((err) => console.error("MongoDB connection failed (chat still works, saving won't):", err.message));
+
+server.listen(PORT, () => {
+  journal = new Journal({ dir: JOURNAL_DIR, write: writeEntries });
+  journalOpened();
+  console.log(`ngcstrangers server on http://localhost:${PORT}`);
+  console.log(`Allowed origins: ${CLIENT_ORIGINS.join(", ")}`);
+});
