@@ -37,7 +37,7 @@ export default function SavedChatsPage() {
           <Link
             href="/chat"
             transitionTypes={FORWARD}
-            className="group inline-flex h-11 items-center gap-2 rounded-2xl bg-linear-to-r from-violet-600 to-fuchsia-600 pr-5 pl-4 text-[15px] font-semibold text-white shadow-lg shadow-violet-900/30 transition duration-200 hover:-translate-y-0.5 hover:shadow-violet-700/40 hover:brightness-110 active:translate-y-0 active:scale-95"
+            className="group inline-flex h-11 shrink-0 items-center gap-2 rounded-2xl whitespace-nowrap bg-linear-to-r from-violet-600 to-fuchsia-600 pr-5 pl-4 text-[15px] font-semibold text-white shadow-lg shadow-violet-900/30 transition duration-200 hover:-translate-y-0.5 hover:shadow-violet-700/40 hover:brightness-110 active:translate-y-0 active:scale-95"
           >
             <ChatPlusIcon className="size-5 transition-transform duration-300 group-hover:rotate-12" /> New chat
           </Link>

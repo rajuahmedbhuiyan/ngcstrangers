@@ -37,4 +37,6 @@ export const failText = (reason?: string) =>
         ? "Not sent. That photo is too big."
         : reason === "bad_image"
           ? "Not sent. That photo couldn't be read."
-          : "Not sent";
+          : reason === "no_answer"
+            ? "Not sent. No answer from the server, try again."
+            : "Not sent";

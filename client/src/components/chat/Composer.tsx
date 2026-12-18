@@ -101,20 +101,20 @@ export function Composer({
               type="button"
               onClick={onSkip}
               title="Esc"
-              className={`h-12 shrink-0 rounded-full px-5 font-semibold transition ${skipClass}`}
+              className={`h-12 shrink-0 rounded-full px-4 font-semibold sm:px-5 transition ${skipClass}`}
             >
               {skipLabel}
             </button>
           )}
-          {onPickImage && (
+          {/* Only while a photo can actually be sent: on a small phone every pixel of this bar counts. */}
+          {onPickImage && enabled && (
             <>
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                disabled={!enabled}
                 aria-label="Send a photo"
                 title="Send a photo"
-                className="flex size-12 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-fg/5 hover:text-fg disabled:opacity-35"
+                className="flex size-12 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-fg/5 hover:text-fg max-sm:-mr-1.5 max-sm:w-10"
               >
                 <ImageIcon className="size-6" />
               </button>
@@ -147,10 +147,12 @@ export function Composer({
             maxLength={1000}
             disabled={!enabled}
             placeholder={placeholder}
-            className="max-h-32 min-h-12 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none placeholder:text-subtle disabled:cursor-not-allowed disabled:opacity-60"
+            className="max-h-32 min-h-12 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none placeholder:truncate placeholder:text-subtle max-sm:px-2 disabled:cursor-not-allowed disabled:opacity-60"
           />
           <button
             type="submit"
+            // Tapping Send keeps the keyboard open (no blur), like a messaging app: no close-and-reopen jump.
+            onMouseDown={(e) => e.preventDefault()}
             disabled={!enabled || !draft.trim()}
             aria-label="Send"
             className="flex size-12 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-violet-600 to-fuchsia-600 text-white transition hover:brightness-110 disabled:opacity-35"

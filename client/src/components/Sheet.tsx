@@ -6,7 +6,8 @@ import { useIsMobile } from "@/lib/useMediaQuery";
 
 const EXIT_MS = 220;
 const DRAG_CLOSE_PX = 110;
-const FLICK_VELOCITY = 0.6; // px per ms
+const FLICK_VELOCITY = 0.5; // px per ms
+const FLICK_WINDOW_MS = 100;
 
 /** Lets anything inside a sheet/menu close it with the exit animation. */
 const CloseCtx = createContext<() => void>(() => {});
@@ -63,17 +64,15 @@ export function Sheet({
     if (!el || !isMobile) return;
     let startY = 0;
     let startScroll = 0;
-    let lastY = 0;
-    let lastT = 0;
-    let velocity = 0;
+    /** Recent finger positions, to tell a flick from a slow drag. */
+    let samples: { y: number; t: number }[] = [];
     let active = false;
     let current = 0;
 
     const onStart = (e: TouchEvent) => {
-      startY = lastY = e.touches[0].clientY;
-      lastT = performance.now();
+      startY = e.touches[0].clientY;
+      samples = [{ y: startY, t: performance.now() }];
       startScroll = el.scrollTop;
-      velocity = 0;
       active = false;
       current = 0;
     };
@@ -87,18 +86,23 @@ export function Sheet({
       if (!active) return;
       e.preventDefault();
       const now = performance.now();
-      velocity = (y - lastY) / Math.max(now - lastT, 1);
-      lastY = y;
-      lastT = now;
-      current = Math.max(0, dy);
+      samples.push({ y, t: now });
+      samples = samples.filter((p) => now - p.t <= FLICK_WINDOW_MS);
+      // Down follows the finger; up only stretches a little, like a rubber band.
+      current = dy >= 0 ? dy : -Math.pow(Math.min(-dy, 160), 0.6);
       setDragY(current);
     };
     const onEnd = () => {
       if (!active) return;
       active = false;
+      const now = performance.now();
+      const recent = samples.filter((p) => now - p.t <= FLICK_WINDOW_MS);
+      const first = recent[0];
+      const last = recent.at(-1);
+      const velocity = first && last && last.t > first.t ? (last.y - first.y) / (last.t - first.t) : 0;
       setDragging(false);
-      if (current > DRAG_CLOSE_PX || velocity > FLICK_VELOCITY) close();
-      else setDragY(0);
+      if (current > DRAG_CLOSE_PX || (velocity > FLICK_VELOCITY && current > 20)) close();
+      else setDragY(0); // springs back (see the transition below)
     };
     el.addEventListener("touchstart", onStart, { passive: true });
     el.addEventListener("touchmove", onMove, { passive: false });
@@ -115,7 +119,12 @@ export function Sheet({
   const panelStyle: React.CSSProperties = isMobile
     ? {
         transform: closing ? "translateY(100%)" : dragY ? `translateY(${dragY}px)` : undefined,
-        transition: dragging ? "none" : `transform ${EXIT_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`,
+        // Following the finger: no transition. Closing: slides away. Let go early: springs back with a small bounce.
+        transition: dragging
+          ? "none"
+          : closing
+            ? `transform ${EXIT_MS}ms cubic-bezier(0.4, 0, 1, 1)`
+            : "transform 380ms cubic-bezier(0.34, 1.45, 0.64, 1)",
         paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
       }
     : {
@@ -142,7 +151,9 @@ export function Sheet({
           className="relative max-h-[90dvh] w-full overflow-y-auto overscroll-contain rounded-t-[28px] border border-line-strong bg-surface p-4 shadow-2xl [animation:sheet-up_280ms_cubic-bezier(0.2,0.8,0.2,1)] sm:max-w-md sm:rounded-[28px] sm:p-5 sm:[animation:pop-in_180ms_ease-out]"
         >
           <div className="sticky -top-4 z-10 -mx-4 -mt-4 mb-2 flex justify-center bg-surface pt-3 pb-2 sm:hidden">
-            <span className="h-1.5 w-10 rounded-full bg-fg/20" />
+            <span
+              className={`h-1.5 rounded-full transition-all duration-200 ${dragging ? "w-14 bg-fg/45" : "w-10 bg-fg/20"}`}
+            />
           </div>
           {typeof children === "function" ? <WithClose render={children} /> : children}
         </div>

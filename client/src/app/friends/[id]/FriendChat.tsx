@@ -333,6 +333,14 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
       tempId,
       replyTo: reply?.id ?? null,
     });
+    // No answer at all (e.g. a server without photo support): don't leave it on "Sending…" forever.
+    setTimeout(() => {
+      setMessages((prev) =>
+        prev.map((x) =>
+          x.id === tempId && x.status === "sending" ? { ...x, status: "failed", failReason: "no_answer" } : x,
+        ),
+      );
+    }, 20_000);
   };
 
   const react = (msgId: string, emoji: string) => {

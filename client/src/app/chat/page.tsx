@@ -129,14 +129,27 @@ const note = (text: string, tone: "muted" | "alert" = "muted"): Item => ({
 const pendingPhotos = new Map<string, Shrunk>();
 const PHOTO_TEXT = "📷 Photo";
 
-const emitPhoto = async (tempId: string, p: Shrunk, replyTo: string | null) =>
-  getSocket().emit("image", {
-    data: await p.blob.arrayBuffer(),
-    w: p.w,
-    h: p.h,
+/** How long a photo may stay "Sending…" before it counts as not sent (e.g. a server without photo support). */
+const PHOTO_ANSWER_MS = 20_000;
+const photoTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+const emitPhoto = async (tempId: string, p: Shrunk, replyTo: string | null, onNoAnswer: () => void) => {
+  clearTimeout(photoTimers.get(tempId));
+  photoTimers.set(
     tempId,
-    replyTo,
-  });
+    setTimeout(() => {
+      photoTimers.delete(tempId);
+      if (pendingPhotos.delete(tempId)) onNoAnswer();
+    }, PHOTO_ANSWER_MS),
+  );
+  getSocket().emit("image", { data: await p.blob.arrayBuffer(), w: p.w, h: p.h, tempId, replyTo });
+};
+/** The server answered (sent or refused): stop waiting. */
+const photoAnswered = (tempId: string) => {
+  clearTimeout(photoTimers.get(tempId));
+  photoTimers.delete(tempId);
+  pendingPhotos.delete(tempId);
+};
 
 /** Stranger-chat photos live only in the server's memory: ask for them over the socket. */
 const loadStrangerPhoto = async (id: string) => {
@@ -417,7 +430,10 @@ function ChatSession() {
     dispatch({ type: "resumed", snap });
     for (const { msg } of waiting) {
       const photo = msg.image && pendingPhotos.get(msg.id);
-      if (photo) void emitPhoto(msg.id, photo, msg.replyTo?.id ?? null);
+      if (photo)
+        void emitPhoto(msg.id, photo, msg.replyTo?.id ?? null, () =>
+          dispatch({ type: "failed", tempId: msg.id, reason: "no_answer" }),
+        );
       else if (!msg.image)
         getSocket().emit("message", {
           text: msg.text,
@@ -536,7 +552,7 @@ function ChatSession() {
     const onMessage = (msg: Incoming) => {
       if (msg.tempId && msg.image) {
         renameImage(msg.tempId, msg.id);
-        pendingPhotos.delete(msg.tempId);
+        photoAnswered(msg.tempId);
       }
       dispatch({ type: "message", msg });
       if (msg.from === "stranger") {
@@ -550,6 +566,7 @@ function ChatSession() {
       }
     };
     const onFailed = ({ tempId, reason }: { tempId: string; reason: string }) => {
+      photoAnswered(tempId);
       dispatch({ type: "failed", tempId, reason });
       if (reason === "rate_limited") flash("Whoa, slow down a little!");
     };
@@ -833,7 +850,10 @@ function ChatSession() {
       },
     });
     setReplyTo(null);
-    if (getSocket().connected) void emitPhoto(tempId, shrunk, reply?.id ?? null);
+    if (getSocket().connected)
+      void emitPhoto(tempId, shrunk, reply?.id ?? null, () =>
+        dispatch({ type: "failed", tempId, reason: "no_answer" }),
+      );
   };
 
   const react = (id: string, emoji: string) => {
