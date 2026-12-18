@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ActionsBackdrop } from "@/components/chat/ActionsBackdrop";
 import { ChatHeader } from "@/components/chat/ChatHeader";
 import { Composer } from "@/components/chat/Composer";
 import { BookmarkIcon, RefreshIcon } from "@/components/chat/Icons";
@@ -1091,7 +1092,7 @@ function ChatSession() {
         />
       )}
 
-      <main ref={scrollRef} className="flex-1 overflow-y-auto">
+      <main ref={scrollRef} className="flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pt-5 pb-1">
           {status === "searching" || status === "connecting" ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center [animation:fade-up_300ms_ease-out]">
@@ -1230,15 +1231,7 @@ function ChatSession() {
         </div>
       </main>
 
-      {/* Tap outside closes the reaction bar */}
-      {active && (
-        <button
-          aria-label="Close"
-          tabIndex={-1}
-          className="fixed inset-0 z-20 cursor-default bg-black/30"
-          onClick={() => setActive(null)}
-        />
-      )}
+      {active && <ActionsBackdrop messageId={active.id} scrollRef={scrollRef} onClose={() => setActive(null)} />}
 
       {/* On the body and above sheets (z-60), so an open menu never covers it */}
       {notice &&

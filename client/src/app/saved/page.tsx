@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { Loading } from "@/components/Loading";
 import { ChatPlusIcon, TrashIcon } from "@/components/chat/Icons";
 import { Logo } from "@/components/Logo";
 import { PageTransition } from "@/components/PageTransition";
@@ -32,7 +33,7 @@ export default function SavedChatsPage() {
   return (
     <PageTransition>
       <div className="page mx-auto flex w-full max-w-3xl flex-1 flex-col px-5">
-        <header className="flex items-center justify-between py-5">
+        <header className="sticky top-0 z-20 -mx-5 flex items-center justify-between bg-bg/85 px-5 py-3 backdrop-blur-xl sm:py-4">
           <Logo />
           <Link
             href="/chat"
@@ -49,7 +50,7 @@ export default function SavedChatsPage() {
 
           <div className="mt-6 flex flex-col gap-3">
             {error && <p className="text-danger-fg">{error}</p>}
-            {!error && chats === null && <p className="text-muted">Loading…</p>}
+            {!error && chats === null && <Loading />}
             {chats?.length === 0 && (
               <div className="rounded-2xl border border-line bg-fg/3 p-8 text-center">
                 <p className="text-fg-2">No saved chats yet.</p>

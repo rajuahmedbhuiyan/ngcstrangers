@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use, useEffect, useState } from "react";
+import { Loading } from "@/components/Loading";
 import { Logo } from "@/components/Logo";
 import { BackIcon, TrashIcon } from "@/components/chat/Icons";
 import { MessageRow, SystemNote } from "@/components/chat/MessageRow";
@@ -34,7 +35,7 @@ export function SavedChatView({ id: idPromise }: { id: Promise<string> }) {
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-4">
-      <header className="flex items-center justify-between py-5">
+      <header className="sticky top-0 z-20 -mx-4 flex items-center justify-between bg-bg/85 px-4 py-3 backdrop-blur-xl sm:py-4">
         <Logo />
         <Link
           href="/saved"
@@ -46,7 +47,7 @@ export function SavedChatView({ id: idPromise }: { id: Promise<string> }) {
       </header>
 
       {error && <p className="py-10 text-center text-danger-fg">{error}</p>}
-      {!error && !chat && <p className="py-10 text-center text-muted">Loading…</p>}
+      {!error && !chat && <Loading />}
       {chat && (
         <main className="flex flex-col gap-2 pb-12 [animation:fade-up_300ms_ease-out]">
           <div className="mb-2 flex items-center justify-between">

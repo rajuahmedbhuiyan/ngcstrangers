@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use, useCallback, useEffect, useRef, useState } from "react";
+import { ActionsBackdrop } from "@/components/chat/ActionsBackdrop";
 import { BackIcon, DotsIcon, HomeIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
 import { Composer } from "@/components/chat/Composer";
 import { MessageRow, SystemNote } from "@/components/chat/MessageRow";
@@ -477,7 +478,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
         </div>
       </header>
 
-      <main ref={scrollRef} className="flex-1 overflow-y-auto">
+      <main ref={scrollRef} className="flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pt-5 pb-1">
           {error && !meta ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
@@ -543,15 +544,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
         </div>
       </main>
 
-      {/* Tap outside closes the reaction bar */}
-      {active && (
-        <button
-          aria-label="Close"
-          tabIndex={-1}
-          className="fixed inset-0 z-20 cursor-default bg-black/30"
-          onClick={() => setActive(null)}
-        />
-      )}
+      {active && <ActionsBackdrop messageId={active.id} scrollRef={scrollRef} onClose={() => setActive(null)} />}
 
       {photo && (
         <PhotoViewer

@@ -8,6 +8,27 @@ import { navOptions } from "@/lib/nav";
 import { FriendAvatar } from "./Avatar";
 import { BackupCode } from "./BackupCode";
 
+/** Stand-in row while friends load, laid out like a real one. */
+function FriendSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading your friends"
+      className="-mx-2 flex animate-pulse items-center gap-3 px-2 py-2.5"
+    >
+      <span className="size-10 shrink-0 rounded-full bg-fg/10" />
+      <span className="min-w-0 flex-1">
+        <span className="flex h-6 items-center">
+          <span className="h-3.5 w-28 rounded-full bg-fg/10" />
+        </span>
+        <span className="flex h-5 items-center">
+          <span className="h-3 w-3/5 rounded-full bg-fg/7" />
+        </span>
+      </span>
+    </div>
+  );
+}
+
 export function FriendsSheet({
   onClose,
   onNavigate,
@@ -46,7 +67,7 @@ export function FriendsSheet({
 
           <div className="mt-4">
             {error && <p className="py-4 text-center text-danger-fg">Couldn&apos;t load your friends. Try again.</p>}
-            {!error && !friends && <p className="py-6 text-center text-muted">Loading…</p>}
+            {!error && !friends && <FriendSkeleton />}
             {friends?.length === 0 && (
               <div className="flex flex-col items-center py-4 text-center">
                 <span className="flex size-14 items-center justify-center rounded-3xl bg-violet-500/15 text-accent-fg">

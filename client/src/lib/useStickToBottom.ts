@@ -11,6 +11,7 @@ const NEAR_PX = 200;
  *
  * Returns whether the reader was at the bottom before the newest message came in. Only scrolling up changes that,
  * so a very tall message or a burst of messages doesn't stop the chat from following along.
+ * A finger dragging up counts right away, even near the bottom: a new message must not pull the chat away from it.
  */
 export function useStickToBottom(ref: RefObject<HTMLElement | null>, count: number) {
   const hadItems = useRef(false);
@@ -29,18 +30,34 @@ export function useStickToBottom(ref: RefObject<HTMLElement | null>, count: numb
     const el = ref.current;
     if (!el) return;
     let lastTop = el.scrollTop;
+    let touching = false;
+    const isNear = () => el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_PX;
     const onScroll = () => {
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_PX) atBottom.current = true;
-      else if (el.scrollTop < lastTop) atBottom.current = false;
+      const up = el.scrollTop < lastTop;
+      if (up && (touching || !isNear())) atBottom.current = false;
+      else if (isNear()) atBottom.current = true;
       lastTop = el.scrollTop;
+    };
+    const onTouchStart = () => {
+      touching = true;
+    };
+    const onTouchEnd = () => {
+      touching = false;
+      if (isNear()) atBottom.current = true;
     };
     const observer = new ResizeObserver(() => {
       if (atBottom.current) el.scrollTop = el.scrollHeight;
     });
     el.addEventListener("scroll", onScroll, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchend", onTouchEnd);
+    el.addEventListener("touchcancel", onTouchEnd);
     observer.observe(el);
     return () => {
       el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
       observer.disconnect();
     };
   }, [ref]);
