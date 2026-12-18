@@ -27,22 +27,22 @@ const description =
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "NGCstrangers: Anonymous Chat for Noakhali Gov't College",
-    template: "%s | NGCstrangers",
+    default: "NGC Strangers: Anonymous Chat for Noakhali Gov't College",
+    template: "%s | NGC Strangers",
   },
   description,
-  applicationName: "NGCstrangers",
+  applicationName: "NGC Strangers",
   // What shared links look like on WhatsApp, Messenger, Facebook, X… The picture is app/opengraph-image.png.
   openGraph: {
     type: "website",
-    siteName: "NGCstrangers",
+    siteName: "NGC Strangers",
     title: "Talk to a stranger from Noakhali Gov't College",
     description: "Anonymous chat. Free, no sign-up, no names. Say hi 👋",
     url: "/",
     locale: "en_US",
   },
   twitter: { card: "summary_large_image" },
-  appleWebApp: { title: "NGCstrangers", statusBarStyle: "black-translucent" },
+  appleWebApp: { title: "NGC Strangers", statusBarStyle: "black-translucent" },
   // A phone's browser shouldn't turn numbers in messages into call links.
   formatDetection: { telephone: false },
   // From Google Search Console; set GOOGLE_SITE_VERIFICATION on Vercel.

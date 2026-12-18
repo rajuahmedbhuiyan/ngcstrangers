@@ -8,7 +8,7 @@ export function Logo({ size = "md" }: { size?: "md" | "lg" }) {
     <Link
       href="/"
       transitionTypes={BACK}
-      aria-label="NGCstrangers home"
+      aria-label="NGC Strangers home"
       className="group inline-flex items-center gap-2.5"
     >
       <LogoMark
@@ -17,8 +17,8 @@ export function Logo({ size = "md" }: { size?: "md" | "lg" }) {
       <span className={`${lg ? "text-4xl" : "text-xl"} leading-none tracking-tight`}>
         <span className="bg-linear-to-r from-violet-400 to-fuchsia-400 bg-clip-text font-black text-transparent">
           NGC
-        </span>
-        <span className="font-semibold text-fg">strangers</span>
+        </span>{" "}
+        <span className="font-semibold text-fg">Strangers</span>
       </span>
     </Link>
   );

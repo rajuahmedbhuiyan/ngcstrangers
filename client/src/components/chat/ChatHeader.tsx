@@ -19,7 +19,7 @@ export function ChatHeader({ title, menuOpen, onMenuOpen, ...menu }: Props) {
         <button
           type="button"
           onClick={() => menu.onNavigate("/")}
-          aria-label="NGCstrangers home"
+          aria-label="NGC Strangers home"
           className="shrink-0 rounded-xl transition-transform duration-200 hover:scale-105 active:scale-95"
         >
           <LogoMark className="size-10" />

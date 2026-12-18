@@ -12,12 +12,12 @@ import { FORWARD } from "@/lib/nav";
 
 export const metadata: Metadata = { alternates: { canonical: "/" } };
 
-/** Tells Google the site's name, so results say "NGCstrangers" and not "vercel.app". */
+/** Tells Google the site's name, so results say "NGC Strangers" and not "vercel.app". */
 const siteData = {
   "@context": "https://schema.org",
   "@type": "WebSite",
-  name: "NGCstrangers",
-  alternateName: ["NGC Strangers", "Noakhali Gov't College Strangers", "ngcstrangers.vercel.app"],
+  name: "NGC Strangers",
+  alternateName: ["NGCstrangers", "Noakhali Gov't College Strangers", "ngcstrangers.vercel.app"],
   url: `${SITE_URL}/`,
 };
 

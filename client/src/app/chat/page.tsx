@@ -444,7 +444,7 @@ function ChatSession() {
         if (document.visibilityState === "hidden") {
           if (!unread.current) quietTitle.current = document.title;
           unread.current += 1;
-          document.title = `(${unread.current}) NGCstrangers`;
+          document.title = `(${unread.current}) NGC Strangers`;
         }
       }
     };

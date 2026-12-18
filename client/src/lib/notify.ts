@@ -15,7 +15,7 @@ export function notify(body: string) {
   if (!getPrefs().alerts || document.visibilityState === "visible") return;
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   try {
-    const n = new Notification("NGCstrangers", { body, icon: "/icon.svg", tag: "ngc-chat" });
+    const n = new Notification("NGC Strangers", { body, icon: "/icon.svg", tag: "ngc-chat" });
     n.onclick = () => {
       window.focus();
       n.close();

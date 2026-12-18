@@ -3,8 +3,8 @@ import type { MetadataRoute } from "next";
 /** Lets people add the site to their phone's home screen like an app. */
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "NGCstrangers",
-    short_name: "NGCstrangers",
+    name: "NGC Strangers",
+    short_name: "NGC Strangers",
     description: "Anonymous chat with strangers from Noakhali Gov't College.",
     start_url: "/",
     display: "standalone",
