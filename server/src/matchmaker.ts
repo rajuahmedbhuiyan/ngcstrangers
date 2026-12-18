@@ -11,6 +11,10 @@ export const REACTIONS = ["😂", "❤️", "😮", "😢", "😠", "👍"];
 const GRACE_MS = Number(process.env.CHAT_GRACE_MS) || 15_000;
 /** How long someone waiting in line has to answer "still there?" before they count as gone. */
 const STILL_THERE_MS = 3000;
+/** When only the person you just left is waiting, how long to hold out for someone else before pairing you again. */
+const SAME_PERSON_WAIT_MS = Number(process.env.SAME_PERSON_WAIT_MS) || 5000;
+/** How long people who chatted count as having met: others come first when searching. */
+const MET_TTL_MS = 30 * 60_000;
 /** How long an ended chat can still be reopened (after a reload) and saved. */
 const ENDED_ROOM_TTL_MS = 10 * 60_000;
 const MAX_ROOM_MESSAGES = 2000;
@@ -116,6 +120,9 @@ export class Matchmaker {
   private byToken = new Map<string, Participant>();
   /** clientId -> clientIds they must never be matched with (either side blocked). */
   private blocks = new Map<string, Set<string>>();
+  /** clientId -> who they chatted with lately, the latest last. The numbers count up with every pair made. */
+  private met = new Map<string, Map<string, number>>();
+  private pairCount = 0;
 
   constructor(
     private io: Server,
@@ -130,22 +137,24 @@ export class Matchmaker {
    * Pairs this socket with someone waiting, or puts it in line. Before pairing, the waiting person is asked
    * whether they're still there: a phone that locked or lost signal keeps a dead connection in line for up to
    * ~45s (until the heartbeat notices), and pairing with it leaves the other person stuck on "reconnecting".
+   *
+   * New people come first, then whoever was met longest ago. The person just left (skipped) comes last, see `nextFor`.
    */
   async find(socket: Socket) {
     this.removeFromQueue(socket.id);
     this.release(socket.id);
     const gen = this.bumpSearch(socket.id);
-    const myClientId = socket.data.clientId as string;
+    await this.search(socket, gen, false);
+  }
 
+  /** `anyone`: also take the person they just left, because nobody else came. */
+  private async search(socket: Socket, gen: number, anyone: boolean) {
     for (;;) {
-      const partnerIndex = this.waiting.findIndex((id) => {
-        const s = this.io.sockets.sockets.get(id);
-        // Skip stale sockets and the same person in another tab.
-        return s?.connected && s.data.clientId !== myClientId && !this.isBlocked(myClientId, s.data.clientId);
-      });
+      const partnerIndex = this.nextFor(socket, anyone);
       if (partnerIndex === -1) {
         this.waiting.push(socket.id);
         socket.emit("waiting");
+        if (!anyone && this.nextFor(socket, true) !== -1) this.settleLater(socket, gen);
         return;
       }
 
@@ -166,7 +175,70 @@ export class Matchmaker {
     }
   }
 
+  /** Place in line of the best person for this socket, or -1. Without `anyone`, not the person they just left. */
+  private nextFor(socket: Socket, anyone: boolean) {
+    const me = socket.data.clientId as string;
+    let best = -1;
+    let bestMet = Infinity;
+    this.waiting.forEach((id, i) => {
+      const s = this.io.sockets.sockets.get(id);
+      const them = s?.data.clientId as string;
+      // Skip stale sockets and the same person in another tab.
+      if (!s?.connected || them === me || this.isBlocked(me, them)) return;
+      if (!anyone && this.justMet(me, them) && this.othersOnline(me, them)) return;
+      const metAt = this.met.get(me)?.get(them) ?? 0;
+      if (metAt < bestMet) {
+        best = i;
+        bestMet = metAt;
+      }
+    });
+    return best;
+  }
+
+  /** Only the person they just left is in line: pair them after all if nobody else turns up in a while. */
+  private settleLater(socket: Socket, gen: number) {
+    setTimeout(() => {
+      if (!socket.connected || this.searches.get(socket.id) !== gen || this.bySocket.has(socket.id)) return;
+      // Someone is asking them "still there?" right now: look again later, in case that comes to nothing.
+      if (!this.waiting.includes(socket.id)) return this.settleLater(socket, gen);
+      if (this.nextFor(socket, true) === -1) return;
+      this.removeFromQueue(socket.id);
+      void this.search(socket, gen, true);
+    }, SAME_PERSON_WAIT_MS).unref();
+  }
+
+  /** Whether they just left each other: neither has chatted with anyone else since. */
+  private justMet(a: string, b: string) {
+    const latest = (id: string) => [...(this.met.get(id)?.keys() ?? [])].at(-1);
+    return latest(a) === b && latest(b) === a;
+  }
+
+  private othersOnline(a: string, b: string) {
+    for (const s of this.io.sockets.sockets.values()) {
+      if (s.connected && s.data.clientId !== a && s.data.clientId !== b) return true;
+    }
+    return false;
+  }
+
+  private rememberMet(a: string, b: string) {
+    const at = ++this.pairCount;
+    for (const [x, y] of [
+      [a, b],
+      [b, a],
+    ]) {
+      const people = this.met.get(x) ?? new Map<string, number>();
+      people.delete(y); // so it goes to the end
+      people.set(y, at);
+      this.met.set(x, people);
+      setTimeout(() => {
+        if (people.get(y) === at) people.delete(y);
+        if (!people.size && this.met.get(x) === people) this.met.delete(x);
+      }, MET_TTL_MS).unref();
+    }
+  }
+
   private pair(partnerSocket: Socket, socket: Socket) {
+    this.rememberMet(partnerSocket.data.clientId as string, socket.data.clientId as string);
     const room = {
       id: randomUUID(),
       startedAt: Date.now(),
