@@ -11,6 +11,10 @@ const IOS =
   (/iP(hone|ad|od)/.test(navigator.userAgent) ||
     (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 
+/** Phones and tablets. Some Android phones don't report a coarse pointer, so the name counts too. */
+const onTouchDevice = () =>
+  IOS || /Android/.test(navigator.userAgent) || matchMedia("(pointer: coarse)").matches;
+
 interface Props {
   ref?: React.Ref<HTMLTextAreaElement>;
   draft: string;
@@ -137,7 +141,14 @@ export function Composer({
               />
             </>
           )}
-          <div className="relative flex min-w-0 flex-1">
+          <div className="relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)]">
+            {/* Same text in the same place, unseen: makes the box grow with its lines in browsers without field-sizing. */}
+            <div
+              aria-hidden
+              className="pointer-events-none invisible col-start-1 row-start-1 max-h-32 overflow-hidden px-3 py-3 text-[15px] wrap-break-word whitespace-pre-wrap max-sm:px-2 pointer-coarse:text-base"
+            >
+              {draft + "\u200b"}
+            </div>
             <textarea
               ref={ref}
               // iPhone: a plain tap makes Safari slide the whole page up for the keyboard, and back again a moment
@@ -162,16 +173,18 @@ export function Composer({
               onKeyDown={(e) => {
                 // While a Bangla keyboard is still composing a word, Enter confirms the word (229 is Safari's signal).
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  onSend();
-                }
+                if (e.key !== "Enter" || e.shiftKey) return;
+                // Phone keyboards have no Shift+Enter: there Enter starts a new line, and the Send button sends.
+                if (!e.ctrlKey && !e.metaKey && onTouchDevice()) return;
+                e.preventDefault();
+                onSend();
               }}
+              enterKeyHint="enter"
               rows={1}
               maxLength={1000}
               disabled={!enabled}
               aria-label={placeholder}
-              className={`max-h-32 min-h-12 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none max-sm:px-2 disabled:cursor-not-allowed disabled:opacity-60 ${
+              className={`col-start-1 row-start-1 max-h-32 min-h-12 w-full min-w-0 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none max-sm:px-2 disabled:cursor-not-allowed disabled:opacity-60 ${
                 draft ? "" : "overflow-hidden"
               }`}
             />
