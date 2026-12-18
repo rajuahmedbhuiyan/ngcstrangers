@@ -15,7 +15,7 @@ export function useTypeToFocus(form: RefObject<HTMLFormElement | null>, enabled:
       if (at instanceof HTMLElement && (at.isContentEditable || at.matches("input, textarea, select"))) return;
       if (document.querySelector('[role="dialog"]')) return;
       // Focusing during keydown means this same key press lands in the box.
-      form.current?.querySelector("textarea")?.focus();
+      form.current?.querySelector("textarea")?.focus({ preventScroll: true });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

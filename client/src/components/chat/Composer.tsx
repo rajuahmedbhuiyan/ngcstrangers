@@ -6,6 +6,11 @@ import { useTypeToFocus } from "@/lib/useTypeToFocus";
 import { CloseIcon, ImageIcon, SendIcon } from "./Icons";
 import { TypingIndicator } from "./MessageRow";
 
+const IOS =
+  typeof navigator !== "undefined" &&
+  (/iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+
 interface Props {
   ref?: React.Ref<HTMLTextAreaElement>;
   draft: string;
@@ -47,6 +52,7 @@ export function Composer({
   onPickImage,
 }: Props) {
   const formRef = useRef<HTMLFormElement>(null);
+  const tapStart = useRef<{ x: number; y: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   useTypeToFocus(formRef, enabled);
 
@@ -133,6 +139,23 @@ export function Composer({
           )}
           <textarea
             ref={ref}
+            // iPhone: a plain tap makes Safari slide the whole page up for the keyboard, and back again a moment
+            // later. Focusing without scrolling avoids that: the page just resizes above the keyboard (see
+            // useFollowViewport), and the header stays where it is. Only for the tap that opens the keyboard.
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              tapStart.current = { x: t.clientX, y: t.clientY };
+            }}
+            onTouchEnd={(e) => {
+              const el = e.currentTarget;
+              const start = tapStart.current;
+              const t = e.changedTouches[0];
+              tapStart.current = null;
+              if (!IOS || !start || !enabled || document.activeElement === el) return;
+              if (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10) return; // a swipe
+              e.preventDefault(); // no native focus (that's the one that scrolls)
+              el.focus({ preventScroll: true });
+            }}
             value={draft}
             onChange={(e) => onDraftChange(e.target.value)}
             onKeyDown={(e) => {
@@ -147,7 +170,7 @@ export function Composer({
             maxLength={1000}
             disabled={!enabled}
             placeholder={placeholder}
-            className="max-h-32 min-h-12 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none placeholder:truncate placeholder:text-subtle max-sm:px-2 disabled:cursor-not-allowed disabled:opacity-60"
+            className="max-h-32 min-h-12 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none placeholder:whitespace-nowrap placeholder:text-subtle max-sm:px-2 disabled:cursor-not-allowed disabled:opacity-60"
           />
           <button
             type="submit"

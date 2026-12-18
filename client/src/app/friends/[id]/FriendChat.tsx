@@ -26,7 +26,7 @@ import { getPrefs } from "@/lib/prefs";
 import { ImageLoaderContext, rememberImage, renameImage, shrinkImage } from "@/lib/image";
 import { getSocket, useConnected } from "@/lib/socket";
 import { keepAudioUnlocked, playSound } from "@/lib/sound";
-import { useKeyboardFit } from "@/lib/useKeyboardFit";
+import { useFollowViewport } from "@/lib/useFollowViewport";
 import { useStickToBottom } from "@/lib/useStickToBottom";
 
 type Incoming = FriendMessage & { tempId?: string };
@@ -105,6 +105,9 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   const [renameValue, setRenameValue] = useState("");
   const [replyTo, setReplyTo] = useState<Quote | null>(null);
   /** The message whose reaction bar is open. */
+  /** iPhone: the page sits exactly above the keyboard, header included. */
+  const pageRef = useRef<HTMLDivElement>(null);
+  useFollowViewport(pageRef);
   const [active, setActive] = useState<{ id: string; below: boolean } | null>(null);
   const live = !!meta && !removed && connected;
 
@@ -112,8 +115,6 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   const lastReadSent = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const pageRef = useRef<HTMLDivElement>(null);
-  useKeyboardFit(pageRef);
   const typingSent = useRef(false);
   const lastTypingPing = useRef(0);
   const typingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -360,7 +361,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     if (!live) return;
     setReplyTo({ id: msg.id, from: msg.from, text: msg.text });
     setActive(null);
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
   };
 
   // Esc: close the reaction bar → cancel the reply (menus and sheets handle their own Esc)

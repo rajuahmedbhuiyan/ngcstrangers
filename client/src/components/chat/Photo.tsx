@@ -79,9 +79,9 @@ function toBubble(img: HTMLImageElement, messageId: string, dy = 0, scale = 1) {
 }
 
 /**
- * A photo full screen, with reactions and reply underneath. It grows out of its bubble in the chat and shrinks
- * back into it when closed. Drag it up or down to close: it follows the finger and the background fades; let go
- * far enough (or flick) and it goes home, otherwise it springs back. If the bubble isn't on screen, it fades.
+ * A photo full screen, with reactions and reply underneath. It grows out of its bubble in the chat. Drag it up or
+ * down to close: it follows the finger and the background fades; let go far enough (or flick) and it keeps going
+ * off screen at the finger's speed, otherwise it springs back. Closed any other way, it fades out.
  */
 export function PhotoViewer({
   msg,
@@ -97,8 +97,8 @@ export function PhotoViewer({
   const url = useChatImage(msg.id);
   const [dy, setDy] = useState(0);
   const [dragging, setDragging] = useState(false);
-  /** Set once closing starts: back into its bubble, or just fade when the bubble isn't on screen. */
-  const [leaving, setLeaving] = useState<{ transform: string; radius: number } | "fade" | null>(null);
+  /** Set once closing starts: thrown off screen (to `y`, over `ms`) after a drag, or a plain fade. */
+  const [leaving, setLeaving] = useState<{ y: number; ms: number } | "fade" | null>(null);
   /** Opening: starts over the bubble, then grows to full screen. */
   const [entering, setEntering] = useState<{ transform: string; radius: number } | null>(null);
   const [entered, setEntered] = useState(false);
@@ -109,15 +109,28 @@ export function PhotoViewer({
   const justDragged = useRef(false);
 
   const closing = useRef(false);
-  const close = useCallback(() => {
-    if (closing.current) return;
-    closing.current = true;
-    const img = imgRef.current;
-    const d = dyRef.current;
-    const home = img && toBubble(img, msg.id, d, 1 - Math.min(Math.abs(d) / 500, 1) * 0.18);
-    setLeaving(home ?? "fade");
-    setTimeout(onClose, EXIT_MS);
-  }, [onClose, msg.id]);
+  /** Bubble in the chat, hidden while the photo is out of it. */
+  const bubbleEl = useRef<HTMLElement | null>(null);
+  /** `velocity` (px/ms) is how fast the finger was going when let go: the photo carries on at that speed. */
+  const close = useCallback(
+    (velocity = 0) => {
+      if (closing.current) return;
+      closing.current = true;
+      if (bubbleEl.current) bubbleEl.current.style.visibility = ""; // shows through as the background fades
+      const d = dyRef.current;
+      let ms = EXIT_MS;
+      if (d === 0) setLeaving("fade");
+      else {
+        const dir = Math.sign(d); // the way it was dragged
+        const to = dir * (window.innerHeight + 40);
+        const speed = Math.max(Math.abs(velocity), 1.6); // at least a brisk throw, never a slow drift
+        ms = Math.round(Math.min(Math.max(Math.abs(to - d) / speed, 160), EXIT_MS));
+        setLeaving({ y: to, ms });
+      }
+      setTimeout(onClose, ms);
+    },
+    [onClose],
+  );
 
   /** Once the photo is laid out: jump onto the bubble, then animate to full size on the next frame. */
   const grow = () => {
@@ -137,9 +150,11 @@ export function PhotoViewer({
   useEffect(() => {
     const el = document.querySelector<HTMLElement>(`#msg-${CSS.escape(msg.id)} [data-photo]`);
     if (!el) return;
+    bubbleEl.current = el;
     el.style.visibility = "hidden";
     return () => {
       el.style.visibility = "";
+      bubbleEl.current = null;
     };
   }, [msg.id]);
 
@@ -183,7 +198,7 @@ export function PhotoViewer({
     const last = d.samples.at(-1)!;
     const v = last.t > first.t ? (last.y - first.y) / (last.t - first.t) : 0;
     const off = e.clientY - d.y;
-    if (Math.abs(off) > DISMISS_PX || (Math.abs(v) > FLICK_PX_PER_MS && Math.abs(off) > 24)) close();
+    if (Math.abs(off) > DISMISS_PX || (Math.abs(v) > FLICK_PX_PER_MS && Math.abs(off) > 24)) close(v);
     else {
       dyRef.current = 0;
       setDy(0);
@@ -194,16 +209,20 @@ export function PhotoViewer({
   const glide = `transform ${EXIT_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1), border-radius ${EXIT_MS}ms ease, opacity ${EXIT_MS}ms ease`;
   const photoStyle: React.CSSProperties =
     leaving && leaving !== "fade"
-      ? { transform: leaving.transform, borderRadius: leaving.radius, transition: glide }
+      ? // Linear-ish at first so it keeps the finger's speed, no change in size.
+        {
+          transform: `translateY(${leaving.y}px)`,
+          transition: `transform ${leaving.ms}ms cubic-bezier(0.4, 0.6, 0.7, 1)`,
+        }
       : leaving === "fade"
-        ? { transform: `translateY(${dy}px) scale(0.92)`, opacity: 0, transition: glide }
+        ? { opacity: 0, transition: `opacity ${EXIT_MS - 60}ms ease` }
         : !entered
           ? // Until it's measured, keep it invisible so it doesn't flash at full size first.
             entering
             ? { transform: entering.transform, borderRadius: entering.radius, transition: "none" }
             : { opacity: 0, transition: "none" }
           : {
-              transform: `translateY(${dy}px) scale(${1 - pull * 0.18})`,
+              transform: `translateY(${dy}px)`,
               borderRadius: 0,
               transition: dragging
                 ? "none"
@@ -212,6 +231,7 @@ export function PhotoViewer({
                   : "transform 380ms cubic-bezier(0.34, 1.45, 0.64, 1)",
             };
   const fade = leaving !== null ? 0 : 1 - pull * 1.4;
+  const backdropMs = leaving && leaving !== "fade" ? leaving.ms : EXIT_MS;
   const chrome: React.CSSProperties = {
     opacity: dragging || leaving !== null ? 0 : 1,
     transition: "opacity 160ms ease",
@@ -225,7 +245,7 @@ export function PhotoViewer({
     <div role="dialog" aria-label="Photo" className="fixed inset-0 z-[60] flex flex-col" onClick={tapOutside}>
       <div
         className="absolute inset-0 bg-black/95 [animation:fade-in_160ms_ease-out]"
-        style={{ opacity: Math.max(fade, 0), transition: dragging ? "none" : `opacity ${EXIT_MS}ms ease` }}
+        style={{ opacity: Math.max(fade, 0), transition: dragging ? "none" : `opacity ${backdropMs}ms ease` }}
       />
       <div
         className="relative flex justify-end p-3"

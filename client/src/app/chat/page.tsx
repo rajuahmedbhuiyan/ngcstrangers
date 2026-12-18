@@ -25,7 +25,7 @@ import { keepAudioUnlocked, playSound } from "@/lib/sound";
 import { failText, type ChatMessage, type Quote, type Reactions } from "@/lib/chat";
 import { getSocket, reconnectNow } from "@/lib/socket";
 import { useBackGuard } from "@/lib/useBackGuard";
-import { useKeyboardFit } from "@/lib/useKeyboardFit";
+import { useFollowViewport } from "@/lib/useFollowViewport";
 import { useStickToBottom } from "@/lib/useStickToBottom";
 
 // ---------- types ----------
@@ -369,19 +369,22 @@ function ChatSession() {
   const [saved, setSaved] = useState<{ id: string; count: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  /** iPhone: the page sits exactly above the keyboard, header included. */
+  const pageRef = useRef<HTMLDivElement>(null);
+  useFollowViewport(pageRef);
   const [sheet, setSheet] = useState<"report" | "block" | "friends" | "profile" | null>(null);
   /** Where to go if they confirm leaving: a page, or "back" for the browser's Back button. */
   const [leaveTo, setLeaveTo] = useState<string | null>(null);
   const [reconnect, setReconnect] = useState<"idle" | "busy" | "gone">("idle");
   const [noticeOut, setNoticeOut] = useState(false);
+  /** Still not connected after a few seconds: usually the server waking up, worth saying so. */
+  const [slowConnect, setSlowConnect] = useState(false);
 
   const statusRef = useRef<Status>("connecting");
   const itemsRef = useRef<Item[]>([]);
   const lastSeenSent = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const pageRef = useRef<HTMLDivElement>(null);
-  useKeyboardFit(pageRef);
   const typingSent = useRef(false);
   const unread = useRef(0);
   /** The tab's title without "(2)" in front. */
@@ -674,7 +677,7 @@ function ChatSession() {
   }, [itemCount, status, atBottom]);
 
   useEffect(() => {
-    if (live && !document.querySelector('[role="dialog"]')) inputRef.current?.focus();
+    if (live && !document.querySelector('[role="dialog"]')) inputRef.current?.focus({ preventScroll: true });
   }, [live]);
 
   // ---- actions ----
@@ -865,7 +868,7 @@ function ChatSession() {
     if (!live) return;
     setReplyTo({ id: msg.id, from: msg.from, text: msg.text });
     setActive(null);
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
   };
 
   const jumpTo = (id: string) => {
@@ -953,6 +956,12 @@ function ChatSession() {
     }
   };
 
+  useEffect(() => {
+    if (status !== "connecting") return;
+    const t = setTimeout(() => setSlowConnect(true), 3000);
+    return () => clearTimeout(t);
+  }, [status]);
+
   // ---- derived ----
   const seenIndex = seenUpTo ? items.findIndex((it) => it.kind === "msg" && it.msg.id === seenUpTo) : -1;
   const lastMineIndex = items.findLastIndex(
@@ -974,11 +983,12 @@ function ChatSession() {
   const who = whoOf(partner);
   const gender = genderLabel(partner?.gender ?? null);
   const chattingWith = `Chatting with ${partner?.name || "a stranger"}${gender ? ` · ${gender}` : ""}`;
-  const title = reconnecting
-    ? "Reconnecting…"
-    : status === "connecting"
-      ? "Connecting…"
-      : status === "searching"
+  // Once the chat has ended, the card below shows the connection state (its Reconnect button): not twice.
+  const title =
+    reconnecting && status !== "ended"
+      ? "Reconnecting…"
+      : // Connecting is usually over in a blink: the same words as searching, so nothing flickers.
+        status === "connecting" || status === "searching"
         ? "Looking for a stranger…"
         : status === "ended"
           ? endReason === "you"
@@ -997,6 +1007,8 @@ function ChatSession() {
               : chattingWith;
 
   const canReconnect = status === "ended" && endReason === "connection" && reconnect !== "gone";
+  /** Tapped Reconnect, or the connection itself is still coming back: one spinner, in the button. */
+  const reconnectBusy = reconnect === "busy" || reconnecting;
   const gradient = "bg-linear-to-r from-violet-600 to-fuchsia-600 text-white";
 
   // Hidden once a request is pending or they're already friends.
@@ -1085,10 +1097,12 @@ function ChatSession() {
             <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center [animation:fade-up_300ms_ease-out]">
               <SearchingArt />
               <div>
-                <p className="text-lg font-medium">
-                  {status === "connecting" ? "Connecting…" : "Looking for a stranger…"}
+                <p className="text-lg font-medium">Looking for a stranger…</p>
+                <p key={String(slowConnect)} className="mt-1 text-sm text-muted [animation:fade-in_300ms_ease-out]">
+                  {status === "connecting" && slowConnect
+                    ? "Waking the server up, this can take a little while."
+                    : "Hang tight, this usually takes a few seconds."}
                 </p>
-                <p className="mt-1 text-sm text-muted">Hang tight, this usually takes a few seconds.</p>
               </div>
             </div>
           ) : (
@@ -1169,11 +1183,11 @@ function ChatSession() {
                   {canReconnect && (
                     <button
                       onClick={reconnectChat}
-                      disabled={reconnect === "busy"}
+                      disabled={reconnectBusy}
                       className={`mt-4 flex w-full items-center justify-center gap-2 rounded-2xl py-3 font-semibold transition hover:brightness-110 disabled:opacity-70 ${gradient}`}
                     >
-                      <RefreshIcon className={`size-5 ${reconnect === "busy" ? "animate-spin" : ""}`} />
-                      {reconnect === "busy" ? "Reconnecting…" : "Reconnect"}
+                      <RefreshIcon className={`size-5 ${reconnectBusy ? "animate-spin" : ""}`} />
+                      {reconnectBusy ? "Reconnecting…" : "Reconnect"}
                     </button>
                   )}
                   <div className={`grid grid-cols-2 gap-2 ${canReconnect ? "mt-2" : "mt-4"}`}>

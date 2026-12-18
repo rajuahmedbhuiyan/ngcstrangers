@@ -50,7 +50,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  interactiveWidget: "resizes-content", // Android: the page shrinks for the keyboard (iOS: see useKeyboardFit)
+  interactiveWidget: "resizes-content", // Android: the page shrinks for the keyboard (iOS keeps its own behaviour)
   themeColor: [
     { media: "(prefers-color-scheme: dark)", color: "#0b0b14" },
     { media: "(prefers-color-scheme: light)", color: "#f5f4fa" },
