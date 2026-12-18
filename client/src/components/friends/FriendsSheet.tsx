@@ -7,6 +7,7 @@ import { defaultFriendName, useFriendNames, useFriends } from "@/lib/friends";
 import { navOptions } from "@/lib/nav";
 import { FriendAvatar } from "./Avatar";
 import { BackupCode } from "./BackupCode";
+import { UnreadBadge } from "./UnreadBadge";
 
 /** Stand-in row while friends load, laid out like a real one. */
 function FriendSkeleton() {
@@ -105,11 +106,7 @@ export function FriendsSheet({
                               : "Say hi again 👋"}
                           </span>
                         </span>
-                        {f.unread > 0 && (
-                          <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-violet-600 px-1.5 text-xs font-bold text-white">
-                            {f.unread > 99 ? "99+" : f.unread}
-                          </span>
-                        )}
+                        <UnreadBadge count={f.unread} className="h-6 min-w-6 px-1.5 text-xs" />
                       </button>
                     </li>
                   );

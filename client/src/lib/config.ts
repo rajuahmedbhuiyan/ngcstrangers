@@ -5,3 +5,6 @@ export const SERVER_URL =
 
 /** The public address, used in link previews, the sitemap and for search engines. */
 export const SITE_URL = "https://ngcstrangers.vercel.app";
+
+/** Google Analytics measurement ID (G-…). Set NEXT_PUBLIC_GA_ID on Vercel; without it nothing is loaded. */
+export const GA_ID = process.env.NEXT_PUBLIC_GA_ID;

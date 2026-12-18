@@ -90,6 +90,8 @@ export function useFriends() {
   return { friends, error, refresh };
 }
 
+export const totalUnread = (friends: FriendSummary[] | null) => friends?.reduce((n, f) => n + f.unread, 0) ?? 0;
+
 // ---------- names you give friends (this device only) ----------
 
 const NAMES_KEY = "ngc_friend_names";

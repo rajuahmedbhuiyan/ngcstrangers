@@ -1037,6 +1037,7 @@ function ChatSession() {
         isSaved={isSaved}
         onEnd={endChat}
         onReport={() => setSheet("report")}
+        onFriends={() => setSheet("friends")}
         onProfile={() => setSheet("profile")}
         onBlock={() => setSheet("block")}
         onSave={saveChat}

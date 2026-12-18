@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Noto_Sans_Bengali } from "next/font/google";
-import { SITE_URL } from "@/lib/config";
+import { Suspense } from "react";
+import { Analytics } from "@/components/Analytics";
+import { GA_ID, SITE_URL } from "@/lib/config";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -75,7 +77,14 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
         <script dangerouslySetInnerHTML={{ __html: noTransitionsScript }} />
       </head>
-      <body className="flex min-h-full flex-col font-sans">{children}</body>
+      <body className="flex min-h-full flex-col font-sans">
+        {children}
+        {GA_ID && (
+          <Suspense>
+            <Analytics id={GA_ID} />
+          </Suspense>
+        )}
+      </body>
     </html>
   );
 }

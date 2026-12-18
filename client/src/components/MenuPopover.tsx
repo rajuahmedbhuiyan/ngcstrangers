@@ -31,7 +31,8 @@ function Dropdown({ onClose, children }: { onClose: () => void; children: React.
     <CloseProvider value={close}>
       {createPortal(<div className="fixed inset-0 z-40" onClick={close} aria-hidden />, document.body)}
       <div
-        className="absolute top-full right-0 z-50 mt-2 w-72 origin-top-right rounded-[24px] border border-line-strong bg-surface p-1.5 shadow-2xl shadow-black/40 [animation:pop-in_160ms_ease-out]"
+        // On a short screen (phone on its side, small laptop) it scrolls instead of running off the bottom.
+        className="absolute top-full right-0 z-50 mt-2 max-h-[calc(100dvh-5.5rem)] w-72 origin-top-right overflow-y-auto overscroll-contain rounded-[24px] border border-line-strong bg-surface p-1.5 shadow-2xl shadow-black/40 [animation:pop-in_160ms_ease-out]"
         style={{
           opacity: closing ? 0 : 1,
           transform: closing ? "scale(0.96) translateY(-4px)" : undefined,

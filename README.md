@@ -80,3 +80,7 @@ use another one.
 **Search and link previews:** titles and texts are in `client/src/app/layout.tsx`, the preview picture is
 `client/src/app/opengraph-image.png` (1200×630), the address is `SITE_URL` in `client/src/lib/config.ts`. For Google Search
 Console, set `GOOGLE_SITE_VERIFICATION` on Vercel. `robots.ts` keeps search bots out of `/chat` so nobody is matched with one.
+
+**Google Analytics:** set `NEXT_PUBLIC_GA_ID` (the `G-…` measurement ID) on Vercel and redeploy; without it nothing is loaded.
+Turn **Enhanced measurement off** for the web stream: it would count pages twice and send Google the real chat addresses and
+the links people tap in messages. `client/src/components/Analytics.tsx` sends the page views, with chat ids hidden.

@@ -1,5 +1,6 @@
 "use client";
 
+import { UnreadBadge } from "@/components/friends/UnreadBadge";
 import { MenuPopover, menuRow as row } from "@/components/MenuPopover";
 import { useCloseSheet } from "@/components/Sheet";
 import { requestAlerts } from "@/lib/notify";
@@ -15,6 +16,7 @@ import {
   FlagIcon,
   MoonIcon,
   MuteIcon,
+  PeopleIcon,
   PersonIcon,
   PersonPlusIcon,
   ShieldIcon,
@@ -24,6 +26,9 @@ import {
 export interface ChatMenuProps {
   open: boolean;
   onClose: () => void;
+  /** Unread messages from friends. */
+  unread: number;
+  onFriends: () => void;
   canEnd: boolean;
   canModerate: boolean;
   canSave: boolean;
@@ -83,6 +88,18 @@ function MenuList(p: ChatMenuProps) {
   };
 
   const chatActions = [
+    <button key="friends" type="button" className={row} onClick={act(p.onFriends)}>
+      <PeopleIcon className="size-5 text-muted" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span>Friends</span>
+        {p.unread > 0 && (
+          <span className="text-[13px] font-normal text-accent-fg">
+            {p.unread === 1 ? "New message" : "New messages"}
+          </span>
+        )}
+      </span>
+      <UnreadBadge count={p.unread} className="h-6 min-w-6 px-1.5 text-xs" />
+    </button>,
     p.friendAction && (
       <button key="friend" type="button" className={`${row} text-accent-fg`} onClick={act(p.onFriendRequest)}>
         <PersonPlusIcon /> {p.friendAction === "accept" ? "Accept friend request" : "Send friend request"}
@@ -124,12 +141,8 @@ function MenuList(p: ChatMenuProps) {
 
   return (
     <div className="flex flex-col">
-      {chatActions.length > 0 && (
-        <>
-          {chatActions}
-          <Divider />
-        </>
-      )}
+      {chatActions}
+      <Divider />
 
       <button type="button" className={row} onClick={act(p.onProfile)}>
         <PersonIcon className="size-5 text-muted" />

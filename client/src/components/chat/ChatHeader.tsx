@@ -1,17 +1,21 @@
 "use client";
 
 import { LogoMark } from "@/components/LogoMark";
+import { UnreadBadge } from "@/components/friends/UnreadBadge";
+import { totalUnread, useFriends } from "@/lib/friends";
 import { useOnlineCount } from "@/lib/socket";
 import { ChatMenu, type ChatMenuProps } from "./ChatMenu";
 import { DotsIcon } from "./Icons";
 
 type Props = { title: string; menuOpen: boolean; onMenuOpen: (open: boolean) => void } & Omit<
   ChatMenuProps,
-  "open" | "onClose"
+  "open" | "onClose" | "unread"
 >;
 
 export function ChatHeader({ title, menuOpen, onMenuOpen, ...menu }: Props) {
   const online = useOnlineCount();
+  const { friends, refresh } = useFriends();
+  const unread = totalUnread(friends);
 
   return (
     <header className={`px-3 pt-3 sm:px-4 ${menuOpen ? "relative z-50" : ""}`}>
@@ -43,16 +47,20 @@ export function ChatHeader({ title, menuOpen, onMenuOpen, ...menu }: Props) {
         <div className="relative">
           <button
             type="button"
-            onClick={() => onMenuOpen(!menuOpen)}
-            aria-label="Menu"
+            onClick={() => {
+              if (!menuOpen) refresh();
+              onMenuOpen(!menuOpen);
+            }}
+            aria-label={unread ? `Menu, ${unread} unread from friends` : "Menu"}
             aria-expanded={menuOpen}
-            className={`flex size-10 items-center justify-center rounded-full text-fg-2 transition-colors duration-150 hover:bg-fg/5 active:bg-fg/10 ${
+            className={`relative flex size-10 items-center justify-center rounded-full text-fg-2 transition-colors duration-150 hover:bg-fg/5 active:bg-fg/10 ${
               menuOpen ? "bg-fg/10" : ""
             }`}
           >
             <DotsIcon />
+            <UnreadBadge count={unread} className="absolute -top-1 left-[23px] h-5 min-w-5 px-1 text-[11px]" />
           </button>
-          <ChatMenu {...menu} open={menuOpen} onClose={() => onMenuOpen(false)} />
+          <ChatMenu {...menu} unread={unread} open={menuOpen} onClose={() => onMenuOpen(false)} />
         </div>
       </div>
     </header>
