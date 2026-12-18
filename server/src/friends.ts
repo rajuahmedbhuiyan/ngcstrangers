@@ -157,11 +157,12 @@ export function createFriends(io: Server) {
     if (!me) return void res.status(400).json({ error: "Missing client id" });
     const f = await membership(req.params.id, me);
     if (!f || !mongoose.isValidObjectId(req.params.messageId)) return void res.status(404).end();
-    const m = await FriendMessage.findOne({ _id: req.params.messageId, friendshipId: f._id }, { image: 1 }).lean();
+    // Not lean(): that gives MongoDB's own Binary instead of a Buffer, and the photo would go out empty.
+    const m = await FriendMessage.findOne({ _id: req.params.messageId, friendshipId: f._id }, { image: 1 });
     if (!m?.image?.data) return void res.status(404).end();
     res.set("Content-Type", m.image.type ?? "image/jpeg");
     res.set("Cache-Control", "private, max-age=31536000, immutable"); // a message's photo never changes
-    res.send(Buffer.from(m.image.data as unknown as Uint8Array));
+    res.send(m.image.data);
   });
 
   router.delete("/:id", async (req, res) => {

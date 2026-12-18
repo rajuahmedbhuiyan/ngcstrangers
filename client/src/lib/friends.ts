@@ -44,13 +44,20 @@ export const listFriends = () => request<FriendSummary[]>("/api/friends");
 export const getFriend = (id: string) => request<FriendDetail>(`/api/friends/${encodeURIComponent(id)}`);
 /** A photo from a friend chat (stored on the server with the chat). */
 export async function getFriendPhoto(friendId: string, messageId: string): Promise<Blob | null> {
-  const res = await fetch(
-    `${SERVER_URL}/api/friends/${encodeURIComponent(friendId)}/messages/${encodeURIComponent(messageId)}/image`,
-    { headers: { "x-client-id": getClientId() } },
-  );
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`Request failed (${res.status})`);
-  return res.blob();
+  const load = async (cache: RequestCache) => {
+    const res = await fetch(
+      `${SERVER_URL}/api/friends/${encodeURIComponent(friendId)}/messages/${encodeURIComponent(messageId)}/image`,
+      { headers: { "x-client-id": getClientId() }, cache },
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Request failed (${res.status})`);
+    return res.blob();
+  };
+  const photo = await load("default");
+  if (!photo || photo.size) return photo;
+  // The server once sent photos empty, and browsers kept those copies for a year: ask again, past the saved copy.
+  const fresh = await load("reload");
+  return fresh?.size ? fresh : null;
 }
 export const removeFriend = (id: string) => request<void>(`/api/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const identitySummary = (clientId: string) =>
