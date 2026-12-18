@@ -20,6 +20,7 @@ export interface FriendMessage {
   at: string;
   replyTo?: { id?: string; from: "me" | "friend"; text: string };
   reactions?: { me?: string; friend?: string };
+  image?: { w: number; h: number };
 }
 
 export interface FriendDetail {
@@ -41,6 +42,16 @@ async function request<T>(path: string, init?: RequestInit, clientId?: string): 
 
 export const listFriends = () => request<FriendSummary[]>("/api/friends");
 export const getFriend = (id: string) => request<FriendDetail>(`/api/friends/${encodeURIComponent(id)}`);
+/** A photo from a friend chat (stored on the server with the chat). */
+export async function getFriendPhoto(friendId: string, messageId: string): Promise<Blob | null> {
+  const res = await fetch(
+    `${SERVER_URL}/api/friends/${encodeURIComponent(friendId)}/messages/${encodeURIComponent(messageId)}/image`,
+    { headers: { "x-client-id": getClientId() } },
+  );
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.blob();
+}
 export const removeFriend = (id: string) => request<void>(`/api/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const identitySummary = (clientId: string) =>
   request<{ friends: number; savedChats: number }>("/api/me", undefined, clientId);
@@ -103,6 +114,11 @@ export function setFriendName(id: string, name: string) {
   localStorage.setItem(NAMES_KEY, JSON.stringify(next));
   namesCache = next;
   nameListeners.forEach((l) => l());
+}
+
+/** A new friend starts with the name they showed in the stranger chat, unless you already named them. */
+export function nameFriendIfUnnamed(id: string, name: string) {
+  if (!readNames()[id]) setFriendName(id, name);
 }
 
 export function useFriendNames(): Record<string, string> {

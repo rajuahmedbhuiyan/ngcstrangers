@@ -12,10 +12,13 @@ import { LiveRoom } from "./models/LiveRoom.js";
 import { REPORT_REASONS, Report } from "./models/Report.js";
 import { Journal } from "./archive/journal.js";
 import { closeInterrupted, writeEntries } from "./archive/store.js";
-import { CLIENT_ID_RE, ownerFrom } from "./auth.js";
+import { CLIENT_ID_RE, ownerFrom, rateLimiter } from "./auth.js";
 import { createFriends } from "./friends.js";
 import { keepAwake } from "./keepAwake.js";
 import { isAbusive } from "./moderation/filter.js";
+import { abusiveBlock, trackFilterSetting } from "./moderation/optOut.js";
+import { trackProfile } from "./profile.js";
+import { PHOTO_TEXT, readImage } from "./images.js";
 import { Matchmaker, type StoredRoom } from "./matchmaker.js";
 
 const PORT = Number(process.env.PORT) || 4000;
@@ -152,6 +155,8 @@ io.use((socket, next) => {
     return next(new Error("invalid client id"));
   }
   socket.data.clientId = clientId.toLowerCase();
+  // Newer clients answer "still searching?" before being paired.
+  socket.data.canCheck = socket.handshake.auth?.canCheck === true;
   next();
 });
 
@@ -164,8 +169,10 @@ io.on("connection", (socket) => {
   let sentInWindow = 0;
 
   friends.attach(socket);
+  trackFilterSetting(socket);
+  trackProfile(socket, (profile) => matchmaker.updateProfile(socket.id, profile));
 
-  socket.on("find", () => matchmaker.find(socket));
+  socket.on("find", () => void matchmaker.find(socket));
   socket.on("friend_respond", (yes: unknown) => void matchmaker.friendRespond(socket.id, yes === true));
   socket.on("cancel", () => matchmaker.cancel(socket.id));
   socket.on("leave", (forGood: unknown) => matchmaker.leave(socket.id, forGood === true));
@@ -186,8 +193,30 @@ io.on("connection", (socket) => {
       sentInWindow = 0;
     }
     if (++sentInWindow > 8) return void fail("rate_limited");
-    if (isAbusive(text)) return void fail("abusive");
+    if (isAbusive(text)) {
+      const partner = matchmaker.partnerInfo(socket.id)?.partnerClientId;
+      const blocked = partner ? abusiveBlock(io, socket.data.clientId, partner) : "abusive";
+      if (blocked) return void fail(blocked);
+    }
     if (!matchmaker.message(socket.id, text, tempId, replyToId)) fail("not_in_chat");
+  });
+
+  // A photo: relayed and kept in memory only while the chat lasts, never stored.
+  const allowImage = rateLimiter(4, 10_000);
+  socket.on("image", (payload: unknown) => {
+    const { tempId: rawTempId, replyTo, ...raw } = (payload ?? {}) as Record<string, unknown>;
+    const tempId = typeof rawTempId === "string" ? rawTempId.slice(0, 64) : "";
+    const fail = (reason: string) => socket.emit("message_failed", { tempId, reason });
+    const image = readImage(raw);
+    if (typeof image === "string") return void fail(image);
+    if (!allowImage()) return void fail("rate_limited");
+    const replyToId = typeof replyTo === "string" ? replyTo.slice(0, 64) : null;
+    if (!matchmaker.message(socket.id, PHOTO_TEXT, tempId, replyToId, image)) fail("not_in_chat");
+  });
+
+  socket.on("get_image", (messageId: unknown, ack: unknown) => {
+    if (typeof ack !== "function") return;
+    ack(typeof messageId === "string" ? matchmaker.getImage(socket.id, messageId) : null);
   });
 
   socket.on("seen", (messageId: unknown) => {

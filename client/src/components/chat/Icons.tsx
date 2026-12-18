@@ -55,6 +55,7 @@ export const ExitIcon = icon(
     <path d="M10 8 6 12l4 4M6 12h10" />
   </>,
 );
+export const ShieldIcon = icon(<path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6z" />);
 export const FlagIcon = icon(<path d="M5 21V4h11l-1.5 4L16 12H5" />);
 export const BanIcon = icon(
   <>
@@ -129,6 +130,19 @@ export const SearchIcon = icon(
   <>
     <circle cx="11" cy="11" r="6.5" />
     <path d="m16 16 4.5 4.5" />
+  </>,
+);
+export const ImageIcon = icon(
+  <>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="3" />
+    <circle cx="9" cy="10" r="1.6" />
+    <path d="m4 17 4.5-4.5 3.5 3.5 2.5-2.5L20 18" />
+  </>,
+);
+export const PersonIcon = icon(
+  <>
+    <circle cx="12" cy="8" r="3.5" />
+    <path d="M5.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6" />
   </>,
 );
 export const PersonPlusIcon = icon(

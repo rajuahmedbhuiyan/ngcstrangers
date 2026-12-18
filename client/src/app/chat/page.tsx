@@ -10,13 +10,18 @@ import { AwayNotice, MessageRow, SystemNote } from "@/components/chat/MessageRow
 import { FriendPrompt, type FriendState } from "@/components/chat/FriendPrompt";
 import { SearchingArt } from "@/components/chat/SearchingArt";
 import { BlockSheet, ReportSheet } from "@/components/chat/SafetySheets";
+import { ProfileSheet } from "@/components/chat/ProfileSheet";
+import { PhotoViewer } from "@/components/chat/Photo";
 import { FriendsSheet } from "@/components/friends/FriendsSheet";
 import { PageTransition } from "@/components/PageTransition";
 import { Sheet } from "@/components/Sheet";
 import { navOptions } from "@/lib/nav";
 import { notify } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
-import { playSound, unlockAudio } from "@/lib/sound";
+import { genderLabel, type Profile } from "@/lib/profile";
+import { ImageLoaderContext, rememberImage, renameImage, shrinkImage, type Shrunk } from "@/lib/image";
+import { nameFriendIfUnnamed } from "@/lib/friends";
+import { keepAudioUnlocked, playSound } from "@/lib/sound";
 import { failText, type ChatMessage, type Quote, type Reactions } from "@/lib/chat";
 import { getSocket, reconnectNow } from "@/lib/socket";
 import { useBackGuard } from "@/lib/useBackGuard";
@@ -43,6 +48,8 @@ interface ResumeSnapshot {
   seenUpTo: string | null;
   partnerAway: boolean;
   friend: FriendState;
+  /** Name / gender the stranger chose to show (older servers don't send it). */
+  partner?: Profile;
 }
 
 interface State {
@@ -54,11 +61,13 @@ interface State {
   strangerAway: boolean;
   reconnecting: boolean;
   friend: FriendState | null;
+  partner: Profile | null;
 }
 
 type Action =
   | { type: "searching" }
-  | { type: "matched" }
+  | { type: "matched"; partner: Profile | null }
+  | { type: "partner_profile"; partner: Profile }
   | { type: "resumed"; snap: ResumeSnapshot }
   | { type: "local_send"; msg: ChatMessage }
   | { type: "message"; msg: Incoming }
@@ -73,15 +82,25 @@ type Action =
   | { type: "note"; text: string; tone?: "muted" | "alert" }
   | { type: "friend_state"; state: FriendState };
 
-const END_NOTE: Record<EndReason, { text: string; tone: "muted" | "alert" }> = {
+/** What to call the stranger: the name they chose, or just "Stranger". */
+const whoOf = (partner: Profile | null) => partner?.name || "Stranger";
+
+const endNote = (reason: EndReason, who: string): { text: string; tone: "muted" | "alert" } => END_NOTE(who)[reason];
+const END_NOTE = (who: string): Record<EndReason, { text: string; tone: "muted" | "alert" }> => ({
   you: { text: "You left the chat.", tone: "muted" },
-  stranger: { text: "Stranger left the chat.", tone: "alert" },
-  stranger_disconnected: { text: "Stranger disconnected.", tone: "alert" },
+  stranger: { text: `${who} left the chat.`, tone: "alert" },
+  stranger_disconnected: { text: `${who} disconnected.`, tone: "alert" },
   connection: { text: "Connection lost.", tone: "alert" },
   taken: { text: "This chat was opened in another tab.", tone: "muted" },
-  blocked: { text: "You blocked the stranger. You won't be matched again.", tone: "muted" },
-  reported: { text: "Report sent. You won't be matched with them again.", tone: "muted" },
-};
+  blocked: {
+    text: "You blocked the stranger. You won't be matched again.",
+    tone: "muted",
+  },
+  reported: {
+    text: "Report sent. You won't be matched with them again.",
+    tone: "muted",
+  },
+});
 
 const TOKEN_KEY = "ngc_chat_token";
 const DRAFT_KEY = "ngc_draft";
@@ -106,6 +125,25 @@ const note = (text: string, tone: "muted" | "alert" = "muted"): Item => ({
   text,
   tone,
 });
+/** Photos still on their way (by temp id), so they can be sent again after a reconnect. */
+const pendingPhotos = new Map<string, Shrunk>();
+const PHOTO_TEXT = "📷 Photo";
+
+const emitPhoto = async (tempId: string, p: Shrunk, replyTo: string | null) =>
+  getSocket().emit("image", {
+    data: await p.blob.arrayBuffer(),
+    w: p.w,
+    h: p.h,
+    tempId,
+    replyTo,
+  });
+
+/** Stranger-chat photos live only in the server's memory: ask for them over the socket. */
+const loadStrangerPhoto = async (id: string) => {
+  const r: { type: string; data: ArrayBuffer } | null = await getSocket().timeout(10_000).emitWithAck("get_image", id);
+  return r ? new Blob([r.data], { type: r.type }) : null;
+};
+
 let tempCounter = 0;
 const newTempId = () => `tmp-${Date.now().toString(36)}-${++tempCounter}`;
 
@@ -117,6 +155,7 @@ const fresh: Omit<State, "status"> = {
   strangerAway: false,
   reconnecting: false,
   friend: null,
+  partner: null,
 };
 
 function mapMsg(items: Item[], id: string, fn: (m: ChatMessage) => ChatMessage): Item[] {
@@ -134,10 +173,17 @@ function reducer(state: State, action: Action): State {
     case "searching":
       return { ...fresh, status: "searching" };
     case "matched":
-      return { ...fresh, status: "chatting" };
+      return { ...fresh, status: "chatting", partner: action.partner };
+    case "partner_profile":
+      return { ...state, partner: action.partner };
     case "resumed": {
       const { snap } = action;
-      const items: Item[] = snap.messages.map((msg) => ({ kind: "msg", key: msg.id, fresh: false, msg }));
+      const items: Item[] = snap.messages.map((msg) => ({
+        kind: "msg",
+        key: msg.id,
+        fresh: false,
+        msg,
+      }));
       if (snap.friend?.eligible) items.push({ kind: "friend", id: "friend-card" });
       if (!snap.ended) items.push(note("Reconnected. Your chat is still here."), ...unsent(state.items, snap));
       let endReason: EndReason | null = null;
@@ -145,7 +191,8 @@ function reducer(state: State, action: Action): State {
         const dropped = snap.ended.reason === "disconnected";
         if (snap.ended.byMe) endReason = dropped ? "connection" : "you";
         else endReason = dropped ? "stranger_disconnected" : "stranger";
-        items.push(note(END_NOTE[endReason].text, END_NOTE[endReason].tone));
+        const n = endNote(endReason, whoOf(snap.partner ?? null));
+        items.push(note(n.text, n.tone));
       }
       return {
         ...fresh,
@@ -155,6 +202,7 @@ function reducer(state: State, action: Action): State {
         seenUpTo: snap.seenUpTo,
         strangerAway: snap.partnerAway,
         friend: snap.friend ?? null,
+        partner: snap.partner ?? null,
       };
     }
     case "reopened":
@@ -163,10 +211,13 @@ function reducer(state: State, action: Action): State {
         status: "chatting",
         endReason: null,
         strangerAway: false,
-        items: [...state.items, note("Stranger is back.")],
+        items: [...state.items, note(`${whoOf(state.partner)} is back.`)],
       };
     case "local_send":
-      return { ...state, items: [...state.items, { kind: "msg", key: action.msg.id, fresh: true, msg: action.msg }] };
+      return {
+        ...state,
+        items: [...state.items, { kind: "msg", key: action.msg.id, fresh: true, msg: action.msg }],
+      };
     case "message": {
       const { tempId, ...msg } = action.msg;
       if (msg.from === "stranger") {
@@ -178,7 +229,11 @@ function reducer(state: State, action: Action): State {
       }
       const sent: ChatMessage = { ...msg, status: "sent" };
       const i = tempId ? state.items.findIndex((it) => it.kind === "msg" && it.msg.id === tempId) : -1;
-      if (i === -1) return { ...state, items: [...state.items, { kind: "msg", key: sent.id, fresh: true, msg: sent }] };
+      if (i === -1)
+        return {
+          ...state,
+          items: [...state.items, { kind: "msg", key: sent.id, fresh: true, msg: sent }],
+        };
       const items = state.items.slice();
       items[i] = { ...(items[i] as Extract<Item, { kind: "msg" }>), msg: sent };
       return { ...state, items };
@@ -186,16 +241,30 @@ function reducer(state: State, action: Action): State {
     case "failed":
       return {
         ...state,
-        items: mapMsg(state.items, action.tempId, (m) => ({ ...m, status: "failed", failReason: action.reason })),
+        items: mapMsg(state.items, action.tempId, (m) => ({
+          ...m,
+          status: "failed",
+          failReason: action.reason,
+        })),
       };
     case "reaction":
-      return { ...state, items: mapMsg(state.items, action.messageId, (m) => ({ ...m, reactions: action.reactions })) };
+      return {
+        ...state,
+        items: mapMsg(state.items, action.messageId, (m) => ({
+          ...m,
+          reactions: action.reactions,
+        })),
+      };
     case "seen":
       return { ...state, seenUpTo: action.id };
     case "typing":
       return { ...state, strangerTyping: action.value };
     case "away":
-      return { ...state, strangerAway: action.value, strangerTyping: action.value ? false : state.strangerTyping };
+      return {
+        ...state,
+        strangerAway: action.value,
+        strangerTyping: action.value ? false : state.strangerTyping,
+      };
     case "reconnecting":
       return { ...state, reconnecting: action.value };
     case "friend_state": {
@@ -213,10 +282,13 @@ function reducer(state: State, action: Action): State {
       return { ...state, friend: action.state, items };
     }
     case "note":
-      return { ...state, items: [...state.items, note(action.text, action.tone)] };
+      return {
+        ...state,
+        items: [...state.items, note(action.text, action.tone)],
+      };
     case "ended": {
       if (state.status === "ended") return state;
-      const n = END_NOTE[action.reason];
+      const n = endNote(action.reason, whoOf(state.partner));
       return {
         ...state,
         status: "ended",
@@ -244,7 +316,16 @@ function loadedHere(): boolean {
  * Next keeps this page alive in the background after you leave it. A chat can't be picked up
  * again by then, so every visit starts with a fresh session.
  */
-export default function ChatPage() {
+/** Photos in this chat come from the server's memory, over the socket. */
+export default function ChatPageWithPhotos() {
+  return (
+    <ImageLoaderContext value={loadStrangerPhoto}>
+      <ChatPage />
+    </ImageLoaderContext>
+  );
+}
+
+function ChatPage() {
   const [visit, setVisit] = useState(0);
   useLayoutEffect(() => () => setVisit((v) => v + 1), []);
   return (
@@ -258,8 +339,11 @@ export default function ChatPage() {
 
 function ChatSession() {
   const router = useRouter();
-  const [state, dispatch] = useReducer(reducer, { ...fresh, status: "connecting" });
-  const { status, endReason, items, seenUpTo, strangerTyping, strangerAway, reconnecting, friend } = state;
+  const [state, dispatch] = useReducer(reducer, {
+    ...fresh,
+    status: "connecting",
+  });
+  const { status, endReason, items, seenUpTo, strangerTyping, strangerAway, reconnecting, friend, partner } = state;
   /** Both sides are connected. While either one is offline you can't type, send, reply or react. */
   const live = status === "chatting" && !reconnecting && !strangerAway;
 
@@ -272,7 +356,7 @@ function ChatSession() {
   const [saved, setSaved] = useState<{ id: string; count: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [sheet, setSheet] = useState<"report" | "block" | "friends" | null>(null);
+  const [sheet, setSheet] = useState<"report" | "block" | "friends" | "profile" | null>(null);
   /** Where to go if they confirm leaving: a page, or "back" for the browser's Back button. */
   const [leaveTo, setLeaveTo] = useState<string | null>(null);
   const [reconnect, setReconnect] = useState<"idle" | "busy" | "gone">("idle");
@@ -299,6 +383,10 @@ function ChatSession() {
   useEffect(() => {
     statusRef.current = status;
   }, [status]);
+  const partnerRef = useRef<Profile | null>(null);
+  useEffect(() => {
+    partnerRef.current = partner;
+  }, [partner]);
 
   const flash = useCallback((text: string) => {
     setNotice(text);
@@ -328,7 +416,14 @@ function ChatSession() {
     lastSeenSent.current = null;
     dispatch({ type: "resumed", snap });
     for (const { msg } of waiting) {
-      getSocket().emit("message", { text: msg.text, tempId: msg.id, replyTo: msg.replyTo?.id ?? null });
+      const photo = msg.image && pendingPhotos.get(msg.id);
+      if (photo) void emitPhoto(msg.id, photo, msg.replyTo?.id ?? null);
+      else if (!msg.image)
+        getSocket().emit("message", {
+          text: msg.text,
+          tempId: msg.id,
+          replyTo: msg.replyTo?.id ?? null,
+        });
     }
     // Bring back whatever was typed but not sent before a reload.
     if (!snap.ended) setDraft((d) => d || loadDraft());
@@ -356,12 +451,10 @@ function ChatSession() {
         document.title = quietTitle.current;
       }
     };
-    window.addEventListener("pointerdown", unlockAudio, { once: true });
-    window.addEventListener("keydown", unlockAudio, { once: true });
+    const stopAudioWake = keepAudioUnlocked();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      window.removeEventListener("pointerdown", unlockAudio);
-      window.removeEventListener("keydown", unlockAudio);
+      stopAudioWake();
       document.removeEventListener("visibilitychange", onVisible);
       if (document.title.startsWith("(")) document.title = quietTitle.current;
     };
@@ -427,20 +520,28 @@ function ChatSession() {
       dispatch({ type: "reconnecting", value: true });
     };
     const onWaiting = () => dispatch({ type: "searching" });
-    const onMatched = ({ token }: { token: string }) => {
+    const onMatched = ({ token, partner }: { token: string; partner?: Profile }) => {
       sessionStorage.setItem(TOKEN_KEY, token);
       saveDraft("");
       setDraft("");
       resetLocal();
-      dispatch({ type: "matched" });
+      dispatch({ type: "matched", partner: partner ?? null });
       if (getPrefs().sound) playSound("match");
-      notify("You're now chatting with a stranger. Say hi!");
+      notify(
+        partner?.name
+          ? `You're now chatting with ${partner.name}. Say hi!`
+          : "You're now chatting with a stranger. Say hi!",
+      );
     };
     const onMessage = (msg: Incoming) => {
+      if (msg.tempId && msg.image) {
+        renameImage(msg.tempId, msg.id);
+        pendingPhotos.delete(msg.tempId);
+      }
       dispatch({ type: "message", msg });
       if (msg.from === "stranger") {
         if (getPrefs().sound) playSound("message");
-        notify(`Stranger: ${msg.text.slice(0, 120)}`);
+        notify(`${whoOf(partnerRef.current)}: ${msg.text.slice(0, 120)}`);
         if (document.visibilityState === "hidden") {
           if (!unread.current) quietTitle.current = document.title;
           unread.current += 1;
@@ -468,17 +569,23 @@ function ChatSession() {
     const onReturned = () => {
       dispatch({ type: "reopened" });
       if (getPrefs().sound) playSound("match");
-      notify("The stranger is back.");
+      notify(`${partnerRef.current?.name || "The stranger"} is back.`);
     };
     const onPartnerLeft = ({ reason }: { reason: "left" | "disconnected" }) =>
-      dispatch({ type: "ended", reason: reason === "disconnected" ? "stranger_disconnected" : "stranger" });
+      dispatch({
+        type: "ended",
+        reason: reason === "disconnected" ? "stranger_disconnected" : "stranger",
+      });
     const onFriendState = (s: FriendState) => {
       dispatch({ type: "friend_state", state: s });
       if (s.friendId) {
         if (getPrefs().sound) playSound("match");
+        const name = partnerRef.current?.name;
+        if (name) nameFriendIfUnnamed(s.friendId, name);
       } else if (s.them === "requested" && s.me === "none") {
-        notify("The stranger sent you a friend request.");
-        flash("Stranger sent you a friend request");
+        const who = partnerRef.current?.name;
+        notify(`${who || "The stranger"} sent you a friend request.`);
+        flash(`${who || "Stranger"} sent you a friend request`);
       }
     };
     const onFriendError = (text: string) => flash(text);
@@ -505,6 +612,11 @@ function ChatSession() {
       session_taken: onTaken,
       friend_state: onFriendState,
       friend_error: onFriendError,
+      partner_profile: (partner: Profile) => dispatch({ type: "partner_profile", partner }),
+      // Asked right before being paired, so nobody gets matched with a connection that's gone quiet.
+      still_searching: (ack: unknown) => {
+        if (typeof ack === "function") ack(statusRef.current === "searching" || statusRef.current === "connecting");
+      },
     };
     for (const [ev, fn] of Object.entries(handlers)) socket.on(ev, fn);
 
@@ -644,11 +756,23 @@ function ChatSession() {
     const tempId = newTempId();
     dispatch({
       type: "local_send",
-      msg: { id: tempId, from: "me", text, at: Date.now(), status: "sending", replyTo, reactions: {} },
+      msg: {
+        id: tempId,
+        from: "me",
+        text,
+        at: Date.now(),
+        status: "sending",
+        replyTo,
+        reactions: {},
+      },
     });
     // If the connection dropped this very moment it stays "Sending…" and goes out once we're back (see showResumed).
     if (getSocket().connected) {
-      getSocket().emit("message", { text, tempId, replyTo: replyTo?.id ?? null });
+      getSocket().emit("message", {
+        text,
+        tempId,
+        replyTo: replyTo?.id ?? null,
+      });
     }
     setDraft("");
     saveDraft("");
@@ -680,6 +804,38 @@ function ChatSession() {
     setActive({ id, below });
   };
 
+  const [photo, setPhoto] = useState<ChatMessage | null>(null);
+
+  /** Shrinks the photo here (under 200 KB) and sends it. The server only passes it on. */
+  const sendPhoto = async (file: File) => {
+    if (!live) return;
+    let shrunk: Shrunk;
+    try {
+      shrunk = await shrinkImage(file);
+    } catch {
+      return flash("Couldn't use that photo. Try another one.");
+    }
+    const tempId = newTempId();
+    const reply = replyTo;
+    rememberImage(tempId, shrunk.blob);
+    pendingPhotos.set(tempId, shrunk);
+    dispatch({
+      type: "local_send",
+      msg: {
+        id: tempId,
+        from: "me",
+        text: PHOTO_TEXT,
+        at: Date.now(),
+        status: "sending",
+        replyTo: reply,
+        reactions: {},
+        image: { w: shrunk.w, h: shrunk.h },
+      },
+    });
+    setReplyTo(null);
+    if (getSocket().connected) void emitPhoto(tempId, shrunk, reply?.id ?? null);
+  };
+
   const react = (id: string, emoji: string) => {
     getSocket().emit("react", { messageId: id, emoji });
     setActive(null);
@@ -708,7 +864,7 @@ function ChatSession() {
     setActive(null);
     setSheet(null);
     if (status === "chatting") dispatch({ type: "ended", reason: kind });
-    else dispatch({ type: "note", text: END_NOTE[kind].text });
+    else dispatch({ type: "note", text: endNote(kind, who).text });
   };
 
   const blockStranger = async (): Promise<string | null> => {
@@ -795,6 +951,9 @@ function ChatSession() {
   const canModerate =
     status === "chatting" || (status === "ended" && endReason !== "taken" && endReason !== "connection");
 
+  const who = whoOf(partner);
+  const gender = genderLabel(partner?.gender ?? null);
+  const chattingWith = `Chatting with ${partner?.name || "a stranger"}${gender ? ` · ${gender}` : ""}`;
   const title = reconnecting
     ? "Reconnecting…"
     : status === "connecting"
@@ -805,17 +964,17 @@ function ChatSession() {
           ? endReason === "you"
             ? "You left"
             : endReason === "stranger" || endReason === "stranger_disconnected"
-              ? "Stranger left"
+              ? `${who} left`
               : endReason === "blocked"
-                ? "Stranger blocked"
+                ? `${who} blocked`
                 : endReason === "reported"
-                  ? "Stranger reported"
+                  ? `${who} reported`
                   : "Chat ended"
           : strangerAway
-            ? "Stranger is reconnecting…"
+            ? `${who} is reconnecting…`
             : strangerTyping
-              ? "Stranger is typing…"
-              : "Chatting with a stranger";
+              ? `${who} is typing…`
+              : chattingWith;
 
   const canReconnect = status === "ended" && endReason === "connection" && reconnect !== "gone";
   const gradient = "bg-linear-to-r from-violet-600 to-fuchsia-600 text-white";
@@ -850,6 +1009,7 @@ function ChatSession() {
         isSaved={isSaved}
         onEnd={endChat}
         onReport={() => setSheet("report")}
+        onProfile={() => setSheet("profile")}
         onBlock={() => setSheet("block")}
         onSave={saveChat}
         friendAction={friendAction}
@@ -889,6 +1049,15 @@ function ChatSession() {
       )}
       {sheet === "report" && <ReportSheet onClose={() => setSheet(null)} onSubmit={reportStranger} />}
       {sheet === "block" && <BlockSheet onClose={() => setSheet(null)} onConfirm={blockStranger} />}
+      {sheet === "profile" && <ProfileSheet onClose={() => setSheet(null)} />}
+      {photo && (
+        <PhotoViewer
+          msg={photo}
+          onClose={() => setPhoto(null)}
+          onReact={live && photo.status !== "sending" && photo.status !== "failed" ? react : undefined}
+          onReply={live && photo.status !== "sending" && photo.status !== "failed" ? startReply : undefined}
+        />
+      )}
 
       <main ref={scrollRef} className="flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pt-5 pb-1">
@@ -942,6 +1111,7 @@ function ChatSession() {
                       onReact={react}
                       onReply={startReply}
                       onJumpTo={jumpTo}
+                      onOpenPhoto={setPhoto}
                     />
                     {it.msg.status === "failed" && (
                       <p className="mt-1 pr-2 text-right text-xs font-medium text-danger-fg [animation:fade-in_200ms_ease-out]">
@@ -1067,15 +1237,16 @@ function ChatSession() {
                 ? "Waiting for a stranger…"
                 : reconnecting
                   ? "You're offline"
-                  : "Stranger is offline"
+                  : `${who} is offline`
         }
         replyTo={replyTo}
         onCancelReply={() => setReplyTo(null)}
         onShowReply={jumpTo}
-        typingName={status === "chatting" && strangerTyping && live ? "Stranger" : null}
+        typingName={status === "chatting" && strangerTyping && live ? who : null}
         skipLabel={skipLabel}
         skipTone={confirmSkip ? "danger" : status === "ended" ? "primary" : "default"}
         onSkip={onSkip}
+        onPickImage={sendPhoto}
       />
     </div>
   );

@@ -2,19 +2,28 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Server, Socket } from "socket.io";
 import type { ConversationState, Entry } from "./archive/types.js";
 import type { SharedMessage } from "./friends.js";
+import type { Image } from "./images.js";
+import type { Profile } from "./profile.js";
 
 export const REACTIONS = ["😂", "❤️", "😮", "😢", "😠", "👍"];
 
 /** How long a chat waits for someone who dropped (reload, flaky network) before ending. */
 const GRACE_MS = Number(process.env.CHAT_GRACE_MS) || 15_000;
+/** How long someone waiting in line has to answer "still there?" before they count as gone. */
+const STILL_THERE_MS = 3000;
 /** How long an ended chat can still be reopened (after a reload) and saved. */
 const ENDED_ROOM_TTL_MS = 10 * 60_000;
 const MAX_ROOM_MESSAGES = 2000;
+/** All photos in open chats together stay under this; the oldest are dropped first. */
+const IMAGE_MEMORY_MAX = Number(process.env.IMAGE_MEMORY_MB || 80) * 1024 * 1024;
 export const QUOTE_MAX = 160;
 /** Both people must send this many messages before "Stay in touch" is suggested (anyone can ask sooner). */
 const FRIEND_MIN_MESSAGES = Number(process.env.FRIEND_MIN_MESSAGES) || 10;
 
 type From = "me" | "stranger";
+
+const NO_PROFILE: Profile = { name: null, gender: null };
+const sameProfile = (a: Profile, b: Profile) => a.name === b.name && a.gender === b.gender;
 type EndReason = "left" | "disconnected";
 
 /** One person's seat in one chat. Survives reloads via its secret token. */
@@ -24,6 +33,8 @@ interface Participant {
   socketId: string | null; // null while away (reloading / reconnecting)
   room: Room;
   graceTimer: NodeJS.Timeout | null;
+  /** Name / gender they chose to show (both optional). */
+  profile: Profile;
 }
 
 interface RoomMessage {
@@ -35,6 +46,11 @@ interface RoomMessage {
   at: number;
   replyTo: { id: string; sender: Participant; text: string } | null;
   reactions: Map<Participant, string>;
+  /**
+   * A photo, kept only in memory while the chat exists: never written to the database or to disk
+   * (`text` holds a placeholder for those). `data` is dropped when memory runs short or the room goes.
+   */
+  image?: Omit<Image, "data"> & { data: Buffer | null };
 }
 
 interface Room {
@@ -57,7 +73,7 @@ interface Room {
 export interface StoredRoom {
   id: string;
   startedAt: number;
-  seats: { token: string; clientId: string; present: boolean }[];
+  seats: { token: string; clientId: string; present: boolean; profile?: Profile }[];
   messages: {
     id: string;
     tempId: string;
@@ -110,25 +126,47 @@ export class Matchmaker {
 
   // ---------- matching ----------
 
-  find(socket: Socket) {
+  /**
+   * Pairs this socket with someone waiting, or puts it in line. Before pairing, the waiting person is asked
+   * whether they're still there: a phone that locked or lost signal keeps a dead connection in line for up to
+   * ~45s (until the heartbeat notices), and pairing with it leaves the other person stuck on "reconnecting".
+   */
+  async find(socket: Socket) {
     this.removeFromQueue(socket.id);
     this.release(socket.id);
-
+    const gen = this.bumpSearch(socket.id);
     const myClientId = socket.data.clientId as string;
-    const partnerIndex = this.waiting.findIndex((id) => {
-      const s = this.io.sockets.sockets.get(id);
-      // Skip stale sockets and the same person in another tab.
-      return s?.connected && s.data.clientId !== myClientId && !this.isBlocked(myClientId, s.data.clientId);
-    });
 
-    if (partnerIndex === -1) {
-      this.waiting.push(socket.id);
-      socket.emit("waiting");
-      return;
+    for (;;) {
+      const partnerIndex = this.waiting.findIndex((id) => {
+        const s = this.io.sockets.sockets.get(id);
+        // Skip stale sockets and the same person in another tab.
+        return s?.connected && s.data.clientId !== myClientId && !this.isBlocked(myClientId, s.data.clientId);
+      });
+      if (partnerIndex === -1) {
+        this.waiting.push(socket.id);
+        socket.emit("waiting");
+        return;
+      }
+
+      // Out of the line while we ask, so nobody else takes them meanwhile.
+      const [partnerSocketId] = this.waiting.splice(partnerIndex, 1);
+      const partnerSocket = this.io.sockets.sockets.get(partnerSocketId)!;
+      const partnerGen = this.searches.get(partnerSocketId);
+      const alive = await this.stillSearching(partnerSocket);
+      const partnerStillWaiting = alive && partnerSocket.connected && this.searches.get(partnerSocketId) === partnerGen;
+
+      // I cancelled, left or searched again while we were asking: put them back where they were.
+      if (!socket.connected || this.searches.get(socket.id) !== gen) {
+        if (partnerStillWaiting && !this.waiting.includes(partnerSocketId)) this.waiting.unshift(partnerSocketId);
+        return;
+      }
+      if (partnerStillWaiting) return this.pair(partnerSocket, socket);
+      // Gone (or no longer searching): try the next person.
     }
+  }
 
-    const [partnerSocketId] = this.waiting.splice(partnerIndex, 1);
-    const partnerSocket = this.io.sockets.sockets.get(partnerSocketId)!;
+  private pair(partnerSocket: Socket, socket: Socket) {
     const room = {
       id: randomUUID(),
       startedAt: Date.now(),
@@ -146,17 +184,46 @@ export class Matchmaker {
       socketId: s.id,
       room,
       graceTimer: null,
+      profile: (s.data.profile as Profile | undefined) ?? NO_PROFILE,
     });
     room.members = [seat(partnerSocket), seat(socket)];
     for (const p of room.members) {
       this.bySocket.set(p.socketId!, p);
       this.byToken.set(p.token, p);
-      this.io.to(p.socketId!).emit("matched", { roomId: room.id, token: p.token });
+      this.io.to(p.socketId!).emit("matched", { roomId: room.id, token: p.token, partner: this.partnerOf(p).profile });
     }
   }
 
   cancel(socketId: string) {
     this.removeFromQueue(socketId);
+    this.bumpSearch(socketId);
+  }
+
+  /** Each search gets a number, so a slow "still there?" check can tell it was cancelled or restarted. */
+  private searches = new Map<string, number>();
+  private bumpSearch(socketId: string) {
+    const gen = (this.searches.get(socketId) ?? 0) + 1;
+    this.searches.set(socketId, gen);
+    return gen;
+  }
+
+  /**
+   * Asks a waiting socket whether it's still searching. No answer in time means a dead (or frozen) connection:
+   * it gets dropped, and the browser reconnects and searches again once it's back.
+   * Older clients can't answer: for them, being connected has to do.
+   */
+  private stillSearching(s: Socket): Promise<boolean> {
+    if (!s.connected) return Promise.resolve(false);
+    if (s.data.canCheck !== true) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      s.timeout(STILL_THERE_MS).emit("still_searching", (err: Error | null, yes: unknown) => {
+        if (err) {
+          s.disconnect(true);
+          return resolve(false);
+        }
+        resolve(yes === true);
+      });
+    });
   }
 
   /**
@@ -172,6 +239,7 @@ export class Matchmaker {
 
   disconnect(socketId: string) {
     this.removeFromQueue(socketId);
+    this.searches.delete(socketId);
     const p = this.bySocket.get(socketId);
     if (!p) return;
     this.bySocket.delete(socketId);
@@ -211,7 +279,15 @@ export class Matchmaker {
     this.bySocket.set(socket.id, p);
 
     const partner = this.partnerOf(p);
-    if (!p.room.ended) this.emitTo(partner, "partner_back");
+    if (!p.room.ended) {
+      this.emitTo(partner, "partner_back");
+      // They may have changed their name while away.
+      const profile = socket.data.profile as Profile | undefined;
+      if (profile && !sameProfile(profile, p.profile)) {
+        p.profile = profile;
+        this.emitTo(partner, "partner_profile", profile);
+      }
+    }
 
     const { room } = p;
     return {
@@ -221,6 +297,7 @@ export class Matchmaker {
       seenUpTo: room.seenBy.get(partner) ?? null,
       partnerAway: !room.ended && partner.socketId === null,
       friend: this.friendStateFor(p),
+      partner: partner.profile,
     };
   }
 
@@ -262,7 +339,12 @@ export class Matchmaker {
       return {
         id: room.id,
         startedAt: room.startedAt,
-        seats: room.members.map((p) => ({ token: p.token, clientId: p.clientId, present: this.byToken.has(p.token) })),
+        seats: room.members.map((p) => ({
+          token: p.token,
+          clientId: p.clientId,
+          present: this.byToken.has(p.token),
+          profile: p.profile,
+        })),
         messages: room.messages.map((m) => ({
           id: m.id,
           tempId: m.tempId,
@@ -299,6 +381,7 @@ export class Matchmaker {
       socketId: null,
       room,
       graceTimer: null,
+      profile: s.profile ?? NO_PROFILE,
     }));
     room.members = [members[0], members[1]];
     room.messages = stored.messages.map((m) => ({
@@ -330,6 +413,30 @@ export class Matchmaker {
     }
   }
 
+  // ---------- photos (memory only) ----------
+
+  private heldImages: RoomMessage[] = [];
+  private imageBytes = 0;
+
+  private holdImage(m: RoomMessage) {
+    this.heldImages.push(m);
+    this.imageBytes += m.image!.data!.length;
+    while (this.imageBytes > IMAGE_MEMORY_MAX && this.heldImages.length) this.dropImage(this.heldImages.shift()!);
+  }
+
+  private dropImage(m: RoomMessage) {
+    if (!m.image?.data) return;
+    this.imageBytes -= m.image.data.length;
+    m.image.data = null;
+    if (this.heldImages.length > 200) this.heldImages = this.heldImages.filter((h) => h.image?.data);
+  }
+
+  /** A photo from this socket's chat, or null once it's gone. */
+  getImage(socketId: string, messageId: string) {
+    const m = this.bySocket.get(socketId)?.room.byId.get(messageId);
+    return m?.image?.data ? { type: m.image.type, data: m.image.data } : null;
+  }
+
   // ---------- safety ----------
 
   addBlock(a: string, b: string) {
@@ -355,7 +462,15 @@ export class Matchmaker {
 
   // ---------- chat ----------
 
-  message(socketId: string, text: string, tempId: string, replyToId: string | null): boolean {
+  /** Someone changed their name or gender: the person they're chatting with sees it right away. */
+  updateProfile(socketId: string, profile: Profile) {
+    const p = this.bySocket.get(socketId);
+    if (!p || p.room.ended || sameProfile(p.profile, profile)) return;
+    p.profile = profile;
+    this.emitTo(this.partnerOf(p), "partner_profile", profile);
+  }
+
+  message(socketId: string, text: string, tempId: string, replyToId: string | null, image?: Image): boolean {
     const p = this.bySocket.get(socketId);
     if (!p || p.room.ended) return false;
     const { room } = p;
@@ -368,10 +483,16 @@ export class Matchmaker {
       at: Date.now(),
       replyTo: target ? { id: target.id, sender: target.sender, text: target.text.slice(0, QUOTE_MAX) } : null,
       reactions: new Map(),
+      image,
     };
     room.messages.push(msg);
     room.byId.set(msg.id, msg);
-    if (room.messages.length > MAX_ROOM_MESSAGES) room.byId.delete(room.messages.shift()!.id);
+    if (image) this.holdImage(msg);
+    if (room.messages.length > MAX_ROOM_MESSAGES) {
+      const dropped = room.messages.shift()!;
+      room.byId.delete(dropped.id);
+      this.dropImage(dropped);
+    }
 
     room.sentCount.set(p, (room.sentCount.get(p) ?? 0) + 1);
 
@@ -558,7 +679,10 @@ export class Matchmaker {
   }
 
   private scheduleCleanup(room: Room) {
-    room.cleanup = setTimeout(() => room.members.forEach((m) => this.forget(m)), ENDED_ROOM_TTL_MS).unref();
+    room.cleanup = setTimeout(() => {
+      room.members.forEach((m) => this.forget(m));
+      room.messages.forEach((m) => this.dropImage(m));
+    }, ENDED_ROOM_TTL_MS).unref();
   }
 
   /** End this socket's chat (if any) and drop its seat: used when starting a new chat. */
@@ -604,6 +728,8 @@ export class Matchmaker {
       at: m.at,
       replyTo: m.replyTo ? { id: m.replyTo.id, from: this.rel(m.replyTo.sender, viewer), text: m.replyTo.text } : null,
       reactions: this.reactionsFor(m, viewer),
+      // Just the size: the picture itself is fetched separately (getImage), so resuming a chat stays light.
+      image: m.image ? { w: m.image.w, h: m.image.h } : undefined,
     };
   }
 

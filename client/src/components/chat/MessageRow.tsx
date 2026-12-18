@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { REACTIONS, whoLabel, type ChatMessage } from "@/lib/chat";
 import { MessageText } from "./MessageText";
 import { ReplyIcon } from "./Icons";
+import { PhotoInBubble } from "./Photo";
 
 const SWIPE_TRIGGER = 56;
 
@@ -24,6 +25,8 @@ interface Props {
   groupFirst?: boolean;
   /** Play the arrival animation (only for messages that arrive live). */
   animate?: boolean;
+  /** Tapping a photo opens it full screen. */
+  onOpenPhoto?: (msg: ChatMessage) => void;
 }
 
 function ReactionBadge({ reactions, mine, onClick }: { reactions: ChatMessage["reactions"]; mine: boolean; onClick?: () => void }) {
@@ -62,6 +65,7 @@ export function MessageRow({
   theirName,
   groupFirst = true,
   animate = false,
+  onOpenPhoto,
 }: Props) {
   const mine = msg.from === "me";
   const failed = msg.status === "failed";
@@ -152,7 +156,7 @@ export function MessageRow({
         <div
           ref={bubbleRef}
           onClick={open}
-          className={`rounded-[20px] px-3.5 py-2 text-[15px] leading-[1.45] break-words whitespace-pre-wrap transition-[box-shadow,opacity] duration-200 ${
+          className={`rounded-[20px] ${msg.image ? "overflow-hidden" : "px-3.5 py-2"} text-[15px] leading-[1.45] break-words whitespace-pre-wrap transition-[box-shadow,opacity] duration-200 ${
             canAct ? "cursor-pointer select-none sm:select-text" : ""
           } ${
             mine
@@ -171,7 +175,7 @@ export function MessageRow({
                 e.stopPropagation();
                 if (msg.replyTo?.id) onJumpTo?.(msg.replyTo.id);
               }}
-              className={`mt-0.5 mb-1.5 block w-full min-w-24 rounded-xl border-l-[3px] px-3 py-1.5 text-left text-[13px] transition-opacity hover:opacity-90 ${
+              className={`${msg.image ? "mx-auto mt-1.5 mb-1.5 w-[calc(100%-0.75rem)]" : "mt-0.5 mb-1.5 w-full"} block min-w-24 rounded-xl border-l-[3px] px-3 py-1.5 text-left text-[13px] transition-opacity hover:opacity-90 ${
                 mine ? "border-white/70 bg-white/15" : "border-violet-400 bg-fg/5"
               }`}
             >
@@ -179,7 +183,11 @@ export function MessageRow({
               <span className="line-clamp-2 opacity-85">{msg.replyTo.text}</span>
             </button>
           )}
-          <MessageText text={msg.text} />
+          {msg.image ? (
+            <PhotoInBubble msg={msg} onOpen={() => onOpenPhoto?.(msg)} />
+          ) : (
+            <MessageText text={msg.text} />
+          )}
         </div>
 
         <ReactionBadge reactions={msg.reactions} mine={mine} onClick={interactive ? open : undefined} />

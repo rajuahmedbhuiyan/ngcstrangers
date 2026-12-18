@@ -4,6 +4,8 @@ import { useSyncExternalStore } from "react";
 import { io, type Socket } from "socket.io-client";
 import { getClientId } from "./clientId";
 import { SERVER_URL } from "./config";
+import { getPrefs } from "./prefs";
+import { getProfile, onProfileChange } from "./profile";
 
 let socket: Socket | null = null;
 let onlineCount: number | null = null;
@@ -14,7 +16,10 @@ const connectionListeners = new Set<() => void>();
 export function getSocket(): Socket {
   if (!socket) {
     socket = io(SERVER_URL, {
-      auth: { clientId: getClientId() },
+      // A function, so every reconnect sends the current word-filter setting too.
+      // canCheck: we answer the server's "still searching?" before it pairs us (see the chat page).
+      auth: (cb) =>
+        cb({ clientId: getClientId(), filterOff: getPrefs().filterOff, profile: getProfile(), canCheck: true }),
       transports: ["websocket", "polling"],
       timeout: 8000, // give up on a stuck attempt sooner than the default 20s
     });
@@ -23,9 +28,16 @@ export function getSocket(): Socket {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") reconnectNow();
     });
+    // A new name or gender reaches the stranger right away (and goes with every reconnect via auth above).
+    onProfileChange((profile) => socket?.emit("profile", profile));
     const connectionChanged = () => connectionListeners.forEach((l) => l());
     socket.on("connect", connectionChanged);
-    socket.on("disconnect", connectionChanged);
+    socket.on("disconnect", (reason) => {
+      connectionChanged();
+      // The server dropped a connection that seemed dead (e.g. a phone that was locked). Socket.IO doesn't
+      // retry by itself after that, so come straight back.
+      if (reason === "io server disconnect") socket?.connect();
+    });
     socket.on("online", (n: number) => {
       onlineCount = n;
       onlineListeners.forEach((l) => l());

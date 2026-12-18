@@ -6,6 +6,7 @@ import { use, useCallback, useEffect, useRef, useState } from "react";
 import { BackIcon, DotsIcon, HomeIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
 import { Composer } from "@/components/chat/Composer";
 import { MessageRow, SystemNote } from "@/components/chat/MessageRow";
+import { PhotoViewer } from "@/components/chat/Photo";
 import { FriendAvatar } from "@/components/friends/Avatar";
 import { MenuAction, MenuPopover } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
@@ -13,6 +14,7 @@ import { failText, type ChatMessage, type Quote } from "@/lib/chat";
 import {
   defaultFriendName,
   getFriend,
+  getFriendPhoto,
   removeFriend,
   setFriendName,
   useFriendNames,
@@ -21,8 +23,9 @@ import {
 import { BACK, navOptions } from "@/lib/nav";
 import { notify } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
+import { ImageLoaderContext, rememberImage, renameImage, shrinkImage } from "@/lib/image";
 import { getSocket, useConnected } from "@/lib/socket";
-import { playSound, unlockAudio } from "@/lib/sound";
+import { keepAudioUnlocked, playSound } from "@/lib/sound";
 import { useKeyboardFit } from "@/lib/useKeyboardFit";
 import { useStickToBottom } from "@/lib/useStickToBottom";
 
@@ -54,11 +57,24 @@ const toLine = (m: FriendMessage): ChatMessage => ({
   status: m.from === "me" ? "sent" : undefined,
   replyTo: m.replyTo && { ...m.replyTo, from: m.replyTo.from === "me" ? "me" : "stranger" },
   reactions: toReactions(m.reactions),
+  image: m.image,
 });
 
 let tempCounter = 0;
+const PHOTO_TEXT = "📷 Photo";
 
+/** Photos in a friend chat are stored with it on the server: fetched over HTTP. */
 export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
+  const id = use(idPromise);
+  const load = useCallback((messageId: string) => getFriendPhoto(id, messageId), [id]);
+  return (
+    <ImageLoaderContext value={load}>
+      <FriendChatView id={idPromise} />
+    </ImageLoaderContext>
+  );
+}
+
+function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   const id = use(idPromise);
   const router = useRouter();
   const names = useFriendNames();
@@ -142,6 +158,7 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
     const onDm = ({ friendId, msg }: { friendId: string; msg: Incoming }) => {
       if (friendId !== id) return;
       const { tempId, ...m } = msg;
+      if (tempId && m.image) renameImage(tempId, m.id);
       const line: Line = { ...toLine(m), fresh: true };
       setMessages((prev) => {
         if (prev.some((x) => x.id === line.id)) return prev;
@@ -198,7 +215,7 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
     socket.on("connect", load); // catch up on anything missed while offline
     document.addEventListener("visibilitychange", markRead);
     window.addEventListener("focus", markRead);
-    window.addEventListener("pointerdown", unlockAudio, { once: true });
+    const stopAudioWake = keepAudioUnlocked();
     return () => {
       socket.off("dm", onDm);
       socket.off("dm_failed", onFailed);
@@ -212,7 +229,7 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
       socket.off("connect", load);
       document.removeEventListener("visibilitychange", markRead);
       window.removeEventListener("focus", markRead);
-      window.removeEventListener("pointerdown", unlockAudio);
+      stopAudioWake();
       clearTimeout(typingTimer.current);
       clearTimeout(theirTypingTimer.current);
     };
@@ -283,6 +300,41 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
   };
 
   /** Shown right away; the server's answer follows. The same emoji again removes it. */
+  const [photo, setPhoto] = useState<ChatMessage | null>(null);
+
+  /** Shrinks the photo here (under 200 KB), then it's stored with this chat. */
+  const sendPhoto = async (file: File) => {
+    if (!live || !getSocket().connected) return;
+    const tempId = `tmp-${Date.now().toString(36)}-${++tempCounter}`;
+    const reply = replyTo;
+    setReplyTo(null);
+    const base: Line = {
+      id: tempId,
+      key: tempId,
+      fresh: true,
+      from: "me",
+      text: PHOTO_TEXT,
+      at: new Date().toISOString(),
+      replyTo: reply,
+    };
+    let shrunk;
+    try {
+      shrunk = await shrinkImage(file);
+    } catch {
+      return setMessages((prev) => [...prev, { ...base, status: "failed", failReason: "bad_image" }]);
+    }
+    rememberImage(tempId, shrunk.blob);
+    setMessages((prev) => [...prev, { ...base, status: "sending", image: { w: shrunk.w, h: shrunk.h } }]);
+    getSocket().emit("dm_image", {
+      friendId: id,
+      data: await shrunk.blob.arrayBuffer(),
+      w: shrunk.w,
+      h: shrunk.h,
+      tempId,
+      replyTo: reply?.id ?? null,
+    });
+  };
+
   const react = (msgId: string, emoji: string) => {
     setActive(null);
     const msg = messages.find((m) => m.id === msgId);
@@ -452,6 +504,7 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
                       highlighted={highlightId === m.id}
                       onJumpTo={jumpTo}
                       theirName={name}
+                      onOpenPhoto={setPhoto}
                     />
                     {m.status === "failed" && (
                       <p className="mt-1 pr-2 text-right text-xs font-medium text-danger-fg [animation:fade-in_200ms_ease-out]">
@@ -491,7 +544,17 @@ export function FriendChat({ id: idPromise }: { id: Promise<string> }) {
         />
       )}
 
+      {photo && (
+        <PhotoViewer
+          msg={photo}
+          onClose={() => setPhoto(null)}
+          onReact={live && photo.status !== "sending" && photo.status !== "failed" ? react : undefined}
+          onReply={live && photo.status !== "sending" && photo.status !== "failed" ? startReply : undefined}
+        />
+      )}
+
       <Composer
+        onPickImage={sendPhoto}
         ref={inputRef}
         draft={draft}
         onDraftChange={onDraftChange}

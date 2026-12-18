@@ -3,7 +3,7 @@
 import { useRef } from "react";
 import { whoLabel, type Quote } from "@/lib/chat";
 import { useTypeToFocus } from "@/lib/useTypeToFocus";
-import { CloseIcon, SendIcon } from "./Icons";
+import { CloseIcon, ImageIcon, SendIcon } from "./Icons";
 import { TypingIndicator } from "./MessageRow";
 
 interface Props {
@@ -25,6 +25,8 @@ interface Props {
   skipLabel?: string;
   skipTone?: "default" | "danger" | "primary";
   onSkip?: () => void;
+  /** Shows a photo button; gets the picked file. */
+  onPickImage?: (file: File) => void;
 }
 
 export function Composer({
@@ -42,8 +44,10 @@ export function Composer({
   skipLabel,
   skipTone,
   onSkip,
+  onPickImage,
 }: Props) {
   const formRef = useRef<HTMLFormElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   useTypeToFocus(formRef, enabled);
 
   const skipClass =
@@ -101,6 +105,31 @@ export function Composer({
             >
               {skipLabel}
             </button>
+          )}
+          {onPickImage && (
+            <>
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={!enabled}
+                aria-label="Send a photo"
+                title="Send a photo"
+                className="flex size-12 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-fg/5 hover:text-fg disabled:opacity-35"
+              >
+                <ImageIcon className="size-6" />
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = ""; // picking the same photo again still counts
+                  if (file) onPickImage(file);
+                }}
+              />
+            </>
           )}
           <textarea
             ref={ref}

@@ -4,7 +4,9 @@ import { MenuPopover, menuRow as row } from "@/components/MenuPopover";
 import { useCloseSheet } from "@/components/Sheet";
 import { requestAlerts } from "@/lib/notify";
 import { setPref, usePrefs } from "@/lib/prefs";
-import { unlockAudio } from "@/lib/sound";
+import { genderLabel, useProfile } from "@/lib/profile";
+import { getSocket } from "@/lib/socket";
+import { playSound, unlockAudio } from "@/lib/sound";
 import {
   BanIcon,
   BellIcon,
@@ -13,7 +15,9 @@ import {
   FlagIcon,
   MoonIcon,
   MuteIcon,
+  PersonIcon,
   PersonPlusIcon,
+  ShieldIcon,
   SpeakerIcon,
 } from "./Icons";
 
@@ -33,6 +37,8 @@ export interface ChatMenuProps {
   onReport: () => void;
   onBlock: () => void;
   onSave: () => void;
+  /** Opens the optional name & gender sheet. */
+  onProfile: () => void;
   onNotice: (text: string) => void;
   /** Leaving the page (asks first while a chat is live). */
   onNavigate: (href: string) => void;
@@ -57,6 +63,8 @@ const Divider = () => <div className="mx-3 my-1 h-px bg-line-strong" />;
 
 function MenuList(p: ChatMenuProps) {
   const prefs = usePrefs();
+  const profile = useProfile();
+  const profileText = [profile.name, genderLabel(profile.gender)].filter(Boolean).join(" · ");
   const close = useCloseSheet();
   /** Close with animation, then act. */
   const act = (fn: () => void) => () => {
@@ -123,14 +131,23 @@ function MenuList(p: ChatMenuProps) {
         </>
       )}
 
+      <button type="button" className={row} onClick={act(p.onProfile)}>
+        <PersonIcon className="size-5 text-muted" />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="whitespace-nowrap">Name & gender</span>
+          <span className="truncate text-[13px] font-normal text-muted">{profileText || "Optional"}</span>
+        </span>
+      </button>
       <button
         type="button"
         role="switch"
         aria-checked={prefs.sound}
         className={row}
         onClick={() => {
-          unlockAudio();
-          setPref("sound", !prefs.sound);
+          const on = !prefs.sound;
+          setPref("sound", on);
+          // Turning it on is the tap browsers need before a page may play sound. The chime confirms it works.
+          if (on) void unlockAudio().then((ok) => ok && playSound("message"));
         }}
       >
         {prefs.sound ? <SpeakerIcon className="size-5 text-muted" /> : <MuteIcon className="size-5 text-muted" />}
@@ -152,6 +169,20 @@ function MenuList(p: ChatMenuProps) {
         <BellIcon className="size-5 text-muted" />
         <span className="flex-1">Message alerts</span>
         <Toggle on={prefs.alerts} />
+      </button>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={prefs.filterOff}
+        className={row}
+        onClick={() => {
+          setPref("filterOff", !prefs.filterOff);
+          getSocket().emit("filter_off", !prefs.filterOff);
+        }}
+      >
+        <ShieldIcon className="size-5 text-muted" />
+        <span className="flex-1">Allow sensitive words</span>
+        <Toggle on={prefs.filterOff} />
       </button>
     </div>
   );

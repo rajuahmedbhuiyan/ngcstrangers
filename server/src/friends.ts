@@ -1,7 +1,9 @@
 import express from "express";
 import mongoose from "mongoose";
 import type { Server, Socket } from "socket.io";
+import { PHOTO_TEXT, readImage, type Image } from "./images.js";
 import { isAbusive } from "./moderation/filter.js";
+import { abusiveBlock } from "./moderation/optOut.js";
 import { ownerFrom, rateLimiter } from "./auth.js";
 import { FriendMessage } from "./models/FriendMessage.js";
 import { Friendship } from "./models/Friendship.js";
@@ -120,7 +122,10 @@ export function createFriends(io: Server) {
     const f = await membership(req.params.id, me);
     if (!f) return void res.status(404).json({ error: "Friend not found" });
     const other = otherOf(f.members, me);
-    const messages = await FriendMessage.find({ friendshipId: f._id }).sort({ at: -1, _id: -1 }).limit(HISTORY_LIMIT).lean();
+    const messages = await FriendMessage.find({ friendshipId: f._id }, { "image.data": 0 })
+      .sort({ at: -1, _id: -1 })
+      .limit(HISTORY_LIMIT)
+      .lean();
     const bySource = new Map(messages.filter((m) => m.sourceId).map((m) => [m.sourceId, String(m._id)]));
     const who = (clientId?: string | null) => (clientId === me ? "me" : "friend");
     res.json({
@@ -141,8 +146,22 @@ export function createFriends(io: Server) {
             }
           : undefined,
         reactions: m.reactions?.length ? reactionsFor(m.reactions, me) : undefined,
+        image: m.image ? { w: m.image.w, h: m.image.h } : undefined,
       })),
     });
+  });
+
+  /** A photo from a friend chat, for its two members only. */
+  router.get("/:id/messages/:messageId/image", async (req, res) => {
+    const me = ownerFrom(req);
+    if (!me) return void res.status(400).json({ error: "Missing client id" });
+    const f = await membership(req.params.id, me);
+    if (!f || !mongoose.isValidObjectId(req.params.messageId)) return void res.status(404).end();
+    const m = await FriendMessage.findOne({ _id: req.params.messageId, friendshipId: f._id }, { image: 1 }).lean();
+    if (!m?.image?.data) return void res.status(404).end();
+    res.set("Content-Type", m.image.type ?? "image/jpeg");
+    res.set("Cache-Control", "private, max-age=31536000, immutable"); // a message's photo never changes
+    res.send(Buffer.from(m.image.data as unknown as Uint8Array));
   });
 
   router.delete("/:id", async (req, res) => {
@@ -183,27 +202,19 @@ export function createFriends(io: Server) {
 
     const allowSend = rateLimiter(8, 3000);
 
-    socket.on("dm_send", async (payload: unknown) => {
-      const { friendId, text: rawText, tempId: rawTempId, replyTo: replyToId } = (payload ?? {}) as Record<string, unknown>;
-      const tempId = typeof rawTempId === "string" ? rawTempId.slice(0, 64) : "";
-      const fail = (reason: string) => socket.emit("dm_failed", { friendId, tempId, reason });
-      if (typeof rawText !== "string") return;
-      const text = rawText.trim().slice(0, MAX_DM_LENGTH);
-      if (!text) return fail("empty");
-      if (!allowSend()) return fail("rate_limited");
-      if (isAbusive(text)) return fail("abusive");
-      const f = await membership(friendId, me);
-      if (!f) return fail("not_friends");
+    type Friendship = NonNullable<Awaited<ReturnType<typeof membership>>>;
 
+    /** Stores a message (text, or a photo with PHOTO_TEXT) and shows it to both people. */
+    async function deliver(f: Friendship, text: string, tempId: string, replyToId: unknown, image?: Image) {
       const target =
         typeof replyToId === "string" && mongoose.isValidObjectId(replyToId)
-          ? await FriendMessage.findOne({ _id: replyToId, friendshipId: f._id }).lean()
+          ? await FriendMessage.findOne({ _id: replyToId, friendshipId: f._id }, { "image.data": 0 }).lean()
           : null;
       const replyTo = target
         ? { messageId: target._id, sender: target.sender, text: target.text.slice(0, QUOTE_MAX) }
         : undefined;
 
-      const msg = await FriendMessage.create({ friendshipId: f._id, sender: me, text, replyTo });
+      const msg = await FriendMessage.create({ friendshipId: f._id, sender: me, text, replyTo, image });
       f.lastMessage = { sender: me, text: text.slice(0, 200), at: msg.at };
       f.reads.set(me, msg.at); // writing means you've read everything before it
       await f.save();
@@ -218,10 +229,46 @@ export function createFriends(io: Server) {
           from: replyTo.sender === viewer ? "me" : "friend",
           text: replyTo.text,
         },
+        image: image ? { w: image.w, h: image.h } : undefined,
       });
       const other = otherOf(f.members, me);
       io.to(userRoom(me)).emit("dm", { friendId: String(f._id), msg: { ...viewFor(me), tempId } });
       if (other !== me) io.to(userRoom(other)).emit("dm", { friendId: String(f._id), msg: viewFor(other) });
+    }
+
+    socket.on("dm_send", async (payload: unknown) => {
+      const { friendId, text: rawText, tempId: rawTempId, replyTo: replyToId } = (payload ?? {}) as Record<string, unknown>;
+      const tempId = typeof rawTempId === "string" ? rawTempId.slice(0, 64) : "";
+      const fail = (reason: string) => socket.emit("dm_failed", { friendId, tempId, reason });
+      if (typeof rawText !== "string") return;
+      const text = rawText.trim().slice(0, MAX_DM_LENGTH);
+      if (!text) return fail("empty");
+      if (!allowSend()) return fail("rate_limited");
+      const f = await membership(friendId, me);
+      if (!f) return fail("not_friends");
+      if (isAbusive(text)) {
+        const blocked = abusiveBlock(io, me, otherOf(f.members, me));
+        if (blocked) return fail(blocked);
+      }
+      await deliver(f, text, tempId, replyToId);
+    });
+
+    const allowImage = rateLimiter(4, 10_000);
+
+    /** A photo for a friend: stored with the chat in the database (it's small: see IMAGE_MAX). */
+    socket.on("dm_image", async (payload: unknown) => {
+      const { friendId, tempId: rawTempId, replyTo: replyToId, ...raw } = (payload ?? {}) as Record<string, unknown>;
+      const tempId = typeof rawTempId === "string" ? rawTempId.slice(0, 64) : "";
+      const fail = (reason: string) => socket.emit("dm_failed", { friendId, tempId, reason });
+      const image = readImage(raw);
+      if (typeof image === "string") return fail(image);
+      if (!allowImage()) return fail("rate_limited");
+      const f = await membership(friendId, me);
+      if (!f) return fail("not_friends");
+      await deliver(f, PHOTO_TEXT, tempId, replyToId, image).catch((err) => {
+        console.error("photo save failed", err);
+        fail("server");
+      });
     });
 
     const allowReact = rateLimiter(15, 3000);

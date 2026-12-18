@@ -16,6 +16,11 @@ const friendMessageSchema = new Schema({
     default: undefined,
   },
   reactions: { type: [new Schema({ by: String, emoji: String }, { _id: false })], default: undefined },
+  /** A photo (at most IMAGE_MAX bytes, shrunk by the browser). `text` then holds PHOTO_TEXT. */
+  image: {
+    type: new Schema({ data: Buffer, type: String, w: Number, h: Number }, { _id: false }),
+    default: undefined,
+  },
   /** Someone reacted in the friend chat, so the stranger chat no longer decides the reactions. */
   reactedHere: { type: Boolean },
 });

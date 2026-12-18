@@ -6,10 +6,17 @@ export interface Prefs {
   sound: boolean;
   theme: "dark" | "light";
   alerts: boolean;
+  /** Let abusive words through (only works when the other person allows them too). */
+  filterOff: boolean;
 }
 
-const KEYS: Record<keyof Prefs, string> = { sound: "ngc_sound", theme: "ngc_theme", alerts: "ngc_alerts" };
-const SERVER_PREFS: Prefs = { sound: true, theme: "dark", alerts: false };
+const KEYS: Record<keyof Prefs, string> = {
+  sound: "ngc_sound",
+  theme: "ngc_theme",
+  alerts: "ngc_alerts",
+  filterOff: "ngc_filter_off",
+};
+const SERVER_PREFS: Prefs = { sound: false, theme: "dark", alerts: false, filterOff: false };
 const listeners = new Set<() => void>();
 let cache: Prefs | null = null;
 
@@ -17,9 +24,10 @@ export function getPrefs(): Prefs {
   if (cache) return cache;
   const canNotify = typeof Notification !== "undefined" && Notification.permission === "granted";
   cache = {
-    sound: localStorage.getItem(KEYS.sound) !== "off",
+    sound: localStorage.getItem(KEYS.sound) === "on", // off until turned on in the menu
     theme: localStorage.getItem(KEYS.theme) === "light" ? "light" : "dark",
     alerts: localStorage.getItem(KEYS.alerts) === "on" && canNotify,
+    filterOff: localStorage.getItem(KEYS.filterOff) === "on",
   };
   return cache;
 }
