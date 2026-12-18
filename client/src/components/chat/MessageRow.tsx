@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { REACTIONS, whoLabel, type ChatMessage } from "@/lib/chat";
+import type { BarPlace } from "@/lib/reactionBar";
 import { MessageText } from "./MessageText";
 import { ReplyIcon } from "./Icons";
 import { PhotoInBubble } from "./Photo";
@@ -13,7 +14,8 @@ interface Props {
   /** false in the read-only saved-chat view */
   interactive?: boolean;
   active?: boolean;
-  barBelow?: boolean;
+  /** Where the reaction bar shows while `active`. */
+  bar?: BarPlace;
   highlighted?: boolean;
   onOpenActions?: (id: string, el: HTMLElement) => void;
   onReact?: (id: string, emoji: string) => void;
@@ -56,7 +58,7 @@ export function MessageRow({
   msg,
   interactive = true,
   active = false,
-  barBelow = false,
+  bar = "above",
   highlighted = false,
   onOpenActions,
   onReact,
@@ -126,8 +128,9 @@ export function MessageRow({
         {active && (
           <div
             className={`absolute z-40 flex items-center gap-0.5 rounded-full border border-line-strong bg-surface p-1.5 shadow-2xl shadow-black/50 [animation:bar-in_180ms_cubic-bezier(0.2,0.8,0.2,1)] ${
-              barBelow ? "top-full mt-2" : "bottom-full mb-2"
+              bar === "above" ? "bottom-full mb-2" : bar === "below" ? "top-full mt-2" : ""
             } ${mine ? "right-0 origin-bottom-right" : "left-0 origin-bottom-left"}`}
+            style={typeof bar === "number" ? { top: bar } : undefined}
           >
             {REACTIONS.map((emoji) => (
               <button

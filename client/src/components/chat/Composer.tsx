@@ -137,41 +137,56 @@ export function Composer({
               />
             </>
           )}
-          <textarea
-            ref={ref}
-            // iPhone: a plain tap makes Safari slide the whole page up for the keyboard, and back again a moment
-            // later. Focusing without scrolling avoids that: the page just resizes above the keyboard (see
-            // useFollowViewport), and the header stays where it is. Only for the tap that opens the keyboard.
-            onTouchStart={(e) => {
-              const t = e.touches[0];
-              tapStart.current = { x: t.clientX, y: t.clientY };
-            }}
-            onTouchEnd={(e) => {
-              const el = e.currentTarget;
-              const start = tapStart.current;
-              const t = e.changedTouches[0];
-              tapStart.current = null;
-              if (!IOS || !start || !enabled || document.activeElement === el) return;
-              if (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10) return; // a swipe
-              e.preventDefault(); // no native focus (that's the one that scrolls)
-              el.focus({ preventScroll: true });
-            }}
-            value={draft}
-            onChange={(e) => onDraftChange(e.target.value)}
-            onKeyDown={(e) => {
-              // While a Bangla keyboard is still composing a word, Enter confirms the word (229 is Safari's signal).
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                onSend();
-              }
-            }}
-            rows={1}
-            maxLength={1000}
-            disabled={!enabled}
-            placeholder={placeholder}
-            className="max-h-32 min-h-12 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none placeholder:whitespace-nowrap placeholder:text-subtle max-sm:px-2 disabled:cursor-not-allowed disabled:opacity-60"
-          />
+          <div className="relative flex min-w-0 flex-1">
+            <textarea
+              ref={ref}
+              // iPhone: a plain tap makes Safari slide the whole page up for the keyboard, and back again a moment
+              // later. Focusing without scrolling avoids that: the page just resizes above the keyboard (see
+              // useFollowViewport), and the header stays where it is. Only for the tap that opens the keyboard.
+              onTouchStart={(e) => {
+                const t = e.touches[0];
+                tapStart.current = { x: t.clientX, y: t.clientY };
+              }}
+              onTouchEnd={(e) => {
+                const el = e.currentTarget;
+                const start = tapStart.current;
+                const t = e.changedTouches[0];
+                tapStart.current = null;
+                if (!IOS || !start || !enabled || document.activeElement === el) return;
+                if (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10) return; // a swipe
+                e.preventDefault(); // no native focus (that's the one that scrolls)
+                el.focus({ preventScroll: true });
+              }}
+              value={draft}
+              onChange={(e) => onDraftChange(e.target.value)}
+              onKeyDown={(e) => {
+                // While a Bangla keyboard is still composing a word, Enter confirms the word (229 is Safari's signal).
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  onSend();
+                }
+              }}
+              rows={1}
+              maxLength={1000}
+              disabled={!enabled}
+              aria-label={placeholder}
+              className={`max-h-32 min-h-12 min-w-0 flex-1 resize-none [field-sizing:content] bg-transparent px-3 py-3 text-[15px] text-fg outline-none max-sm:px-2 disabled:cursor-not-allowed disabled:opacity-60 ${
+                draft ? "" : "overflow-hidden"
+              }`}
+            />
+            {/* Our own placeholder: on iPhone the box can stay scrolled after a message is sent, which cuts off a native one. */}
+            {!draft && (
+              <span
+                aria-hidden
+                className={`pointer-events-none absolute inset-x-0 top-0 h-12 truncate px-3 text-[15px] leading-12 text-subtle max-sm:px-2 pointer-coarse:text-base pointer-coarse:leading-12 ${
+                  enabled ? "" : "opacity-60"
+                }`}
+              >
+                {placeholder}
+              </span>
+            )}
+          </div>
           <button
             type="submit"
             // Tapping Send keeps the keyboard open (no blur), like a messaging app: no close-and-reopen jump.

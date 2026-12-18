@@ -22,6 +22,7 @@ import { getPrefs } from "@/lib/prefs";
 import { genderLabel, type Profile } from "@/lib/profile";
 import { ImageLoaderContext, rememberImage, renameImage, shrinkImage, type Shrunk } from "@/lib/image";
 import { nameFriendIfUnnamed } from "@/lib/friends";
+import { placeBar, type BarPlace } from "@/lib/reactionBar";
 import { keepAudioUnlocked, playSound } from "@/lib/sound";
 import { failText, type ChatMessage, type Quote, type Reactions } from "@/lib/chat";
 import { getSocket, reconnectNow } from "@/lib/socket";
@@ -363,7 +364,7 @@ function ChatSession() {
 
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<Quote | null>(null);
-  const [active, setActive] = useState<{ id: string; below: boolean } | null>(null);
+  const [active, setActive] = useState<{ id: string; bar: BarPlace } | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [confirmSkip, setConfirmSkip] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -667,15 +668,11 @@ function ChatSession() {
 
   // Keep the newest message in view, unless the user scrolled up to read.
   const itemCount = items.length;
-  const atBottom = useStickToBottom(scrollRef, itemCount);
+  const { atBottom, glide } = useStickToBottom(scrollRef, itemCount);
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
     const last = itemsRef.current.at(-1);
-    if (atBottom.current || (last?.kind === "msg" && last.msg.from === "me")) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    }
-  }, [itemCount, status, atBottom]);
+    if (atBottom.current || (last?.kind === "msg" && last.msg.from === "me")) glide();
+  }, [itemCount, status, atBottom, glide]);
 
   useEffect(() => {
     if (live && !document.querySelector('[role="dialog"]')) inputRef.current?.focus({ preventScroll: true });
@@ -820,9 +817,7 @@ function ChatSession() {
   const openActions = (id: string, el: HTMLElement) => {
     if (!live) return;
     if (active?.id === id) return setActive(null);
-    const container = scrollRef.current?.getBoundingClientRect();
-    const below = !!container && el.getBoundingClientRect().top - container.top < 70;
-    setActive({ id, below });
+    setActive({ id, bar: placeBar(el, scrollRef.current) });
   };
 
   const [photo, setPhoto] = useState<ChatMessage | null>(null);
@@ -1140,7 +1135,7 @@ function ChatSession() {
                       animate={it.fresh}
                       interactive={live}
                       active={active?.id === it.msg.id}
-                      barBelow={active?.id === it.msg.id && active.below}
+                      bar={active?.id === it.msg.id ? active.bar : undefined}
                       highlighted={highlightId === it.msg.id}
                       onOpenActions={openActions}
                       onReact={react}

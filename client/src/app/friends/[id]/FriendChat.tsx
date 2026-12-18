@@ -25,6 +25,7 @@ import { BACK, navOptions } from "@/lib/nav";
 import { notify } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
 import { ImageLoaderContext, rememberImage, renameImage, shrinkImage } from "@/lib/image";
+import { placeBar, type BarPlace } from "@/lib/reactionBar";
 import { getSocket, useConnected } from "@/lib/socket";
 import { keepAudioUnlocked, playSound } from "@/lib/sound";
 import { useFollowViewport } from "@/lib/useFollowViewport";
@@ -109,7 +110,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   /** iPhone: the page sits exactly above the keyboard, header included. */
   const pageRef = useRef<HTMLDivElement>(null);
   useFollowViewport(pageRef);
-  const [active, setActive] = useState<{ id: string; below: boolean } | null>(null);
+  const [active, setActive] = useState<{ id: string; bar: BarPlace } | null>(null);
   const live = !!meta && !removed && connected;
 
   const messagesRef = useRef<Line[]>([]);
@@ -239,14 +240,11 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
 
   // Keep the newest message in view unless the user scrolled up.
   const count = messages.length;
-  const atBottom = useStickToBottom(scrollRef, count);
+  const { atBottom, glide } = useStickToBottom(scrollRef, count);
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || count === 0) return;
-    if (atBottom.current || messagesRef.current.at(-1)?.from === "me") {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    }
-  }, [count, atBottom]);
+    if (count === 0) return;
+    if (atBottom.current || messagesRef.current.at(-1)?.from === "me") glide();
+  }, [count, atBottom, glide]);
 
   const stopTyping = useCallback(() => {
     clearTimeout(typingTimer.current);
@@ -296,9 +294,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
 
   const openActions = (msgId: string, el: HTMLElement) => {
     if (active?.id === msgId) return setActive(null);
-    const container = scrollRef.current?.getBoundingClientRect();
-    const below = !!container && el.getBoundingClientRect().top - container.top < 70;
-    setActive({ id: msgId, below });
+    setActive({ id: msgId, bar: placeBar(el, scrollRef.current) });
   };
 
   /** Shown right away; the server's answer follows. The same emoji again removes it. */
@@ -505,7 +501,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
                       msg={m}
                       interactive={live}
                       active={active?.id === m.id}
-                      barBelow={active?.below}
+                      bar={active?.id === m.id ? active.bar : undefined}
                       onOpenActions={openActions}
                       onReact={react}
                       onReply={startReply}
