@@ -57,7 +57,7 @@ export default function Home() {
         />
 
         <header className="relative mx-auto flex w-full max-w-5xl items-center justify-between px-5 py-5">
-          <Logo />
+          <Logo mascot />
           <HomeActions />
         </header>
 
