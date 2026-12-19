@@ -108,7 +108,7 @@ function MenuList(p: ChatMenuProps) {
       <Divider />
 
       <ProfileRow onSelect={p.onProfile} />
-      <AppSwitches onNotice={p.onNotice} />
+      <AppSwitches darkMode onNotice={p.onNotice} />
     </div>
   );
 }

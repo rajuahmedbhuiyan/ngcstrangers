@@ -13,6 +13,7 @@ import {
   SunIcon,
 } from "@/components/chat/Icons";
 import { ProfileSheet } from "@/components/chat/ProfileSheet";
+import { AppSwitches } from "@/components/AppSwitches";
 import { CustomizeSheet } from "@/components/CustomizeSheet";
 import { DeveloperReportSheet } from "@/components/DeveloperReportSheet";
 import { FriendIdSheet } from "@/components/friends/FriendId";
@@ -80,6 +81,8 @@ export function HomeActions() {
           <MenuAction onSelect={() => router.push("/saved", navOptions("/saved"))}>
             <BookmarkIcon className="size-5 text-muted" /> Saved chats
           </MenuAction>
+          <div className="mx-3 my-1.5 h-px bg-line-strong" />
+          <AppSwitches />
           <div className="mx-3 my-1.5 h-px bg-line-strong" />
           <MenuAction onSelect={() => setOpen("customize")}>
             <SlidersIcon className="size-5 text-muted" /> Customize

@@ -44,7 +44,7 @@ To test, open two browser windows (one normal, one private/incognito) and press 
   send 10 messages (`FRIEND_MIN_MESSAGES`). If both say yes they become friends, and their chat so far (and the rest of it)
   is kept in the friend chat at `/friends/:id`, which also has replies, reactions, online status, typing and Seen.
   Its ⋮ menu: rename, mute (this browser only), report, block and remove. Reporting also blocks; all three delete the chat for both.
-- **Notifications:** with "Message alerts" on (chat menu, friend menu or Customize), friends' messages arrive even when the site is closed (web push), for friends
+- **Notifications:** with "Message alerts" on (home, chat or friend menu), friends' messages arrive even when the site is closed (web push), for friends
   who aren't muted and only while they aren't using the site anywhere (on a computer, a window they're not working in doesn't count). `client/public/sw.js` shows them and is only installed for people who turn
   alerts on; the names shown never leave the browser. On iPhone the site must be added to the Home Screen first. Browsers
   that get them are in `pushdevices`. Needs the `VAPID_` variables (see Deploy).
@@ -61,8 +61,8 @@ To test, open two browser windows (one normal, one private/incognito) and press 
   `STORIES_MAX_GB` (default 5) is how much all stories together may take.
 - **Friend ID:** six letters and digits, unique, made the first time it's shown (`friendcodes`). Typing someone's ID sends
   them a friend request. It isn't secret and says nothing about the browser id behind it.
-- **Home ⋮ menu:** profile, friend requests (when there are any), friend ID, saved chats and Customize (stories on home,
-  strangers' stories, sound, dark mode, alerts, sensitive words). These choices stay in the browser.
+- **Home ⋮ menu:** profile, friend requests (when there are any), friend ID, saved chats, sound, message alerts, sensitive
+  words and Customize (stories on home, strangers' stories). These choices stay in the browser.
   "Report to developer" (10 to 2000 characters) is stored in `developerreports`, with an email or WhatsApp
   number if they want an answer. With `RESEND_API_KEY` and `DEVELOPER_EMAIL` set on the server, each one is also emailed.
 - **Backup code:** your anonymous browser id shown as a code. Using it in another browser restores friends,

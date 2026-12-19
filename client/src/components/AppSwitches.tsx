@@ -7,8 +7,8 @@ import { playSound, unlockAudio } from "@/lib/sound";
 import { AlertsSwitch } from "./AlertsSwitch";
 import { SwitchRow } from "./SwitchRow";
 
-/** Sound, dark mode, alerts and the word filter: in the chat menu and in Customize. */
-export function AppSwitches({ onNotice }: { onNotice: (text: string) => void }) {
+/** Sound, alerts and the word filter: in the home and chat menus. `darkMode` where there's no button for it on the page. */
+export function AppSwitches({ darkMode, onNotice }: { darkMode?: boolean; onNotice?: (text: string) => void }) {
   const prefs = usePrefs();
 
   const toggleSound = () => {
@@ -25,12 +25,14 @@ export function AppSwitches({ onNotice }: { onNotice: (text: string) => void }) 
   return (
     <>
       <SwitchRow icon={prefs.sound ? SpeakerIcon : MuteIcon} label="Sound" on={prefs.sound} onClick={toggleSound} />
-      <SwitchRow
-        icon={MoonIcon}
-        label="Dark mode"
-        on={prefs.theme === "dark"}
-        onClick={() => setPref("theme", prefs.theme === "dark" ? "light" : "dark")}
-      />
+      {darkMode && (
+        <SwitchRow
+          icon={MoonIcon}
+          label="Dark mode"
+          on={prefs.theme === "dark"}
+          onClick={() => setPref("theme", prefs.theme === "dark" ? "light" : "dark")}
+        />
+      )}
       <AlertsSwitch onNotice={onNotice} />
       <SwitchRow icon={ShieldIcon} label="Allow sensitive words" on={prefs.filterOff} onClick={toggleFilter} />
     </>

@@ -128,8 +128,6 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     setDraft(readDraft(id));
   }, [id]);
   const [menuOpen, setMenuOpen] = useState(false);
-  /** What the alerts switch in the menu has to say. */
-  const [alertNote, setAlertNote] = useState<string | null>(null);
   const [sheet, setSheet] = useState<"rename" | "report" | "block" | "remove" | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -545,10 +543,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
           <div className="relative">
             <button
               type="button"
-              onClick={() => {
-                setAlertNote(null);
-                setMenuOpen((o) => !o);
-              }}
+              onClick={() => setMenuOpen((o) => !o)}
               aria-label="Menu"
               aria-expanded={menuOpen}
               className={`flex size-10 items-center justify-center rounded-full text-fg-2 transition hover:bg-fg/5 ${
@@ -570,12 +565,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
               )}
               {!removed && (
                 <>
-                  <AlertsSwitch note="Even with site closed" onNotice={setAlertNote} />
-                  {alertNote && (
-                    <p role="status" className="px-3.5 pb-2 text-[13px] text-accent-fg [animation:fade-in_200ms]">
-                      {alertNote}
-                    </p>
-                  )}
+                  <AlertsSwitch note="Even with site closed" />
                   <SwitchRow
                     icon={MuteIcon}
                     label="Mute"

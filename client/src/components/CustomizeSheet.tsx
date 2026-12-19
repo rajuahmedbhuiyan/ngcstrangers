@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { AppSwitches } from "@/components/AppSwitches";
 import { EyeOffIcon, GlobeIcon, StoryIcon } from "@/components/chat/Icons";
 import { menuRow } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
@@ -9,9 +8,7 @@ import { SwitchRow } from "@/components/SwitchRow";
 import { setPref, usePrefs } from "@/lib/prefs";
 import { showStrangers, unhideEveryone, useStories } from "@/lib/stories";
 
-const title = "px-3.5 pt-4 pb-1 text-sm font-semibold text-muted";
-
-/** What's on the home page, and how the app behaves. Kept in this browser. */
+/** Which stories are on the home page. Kept in this browser. */
 export function CustomizeSheet({ onClose }: { onClose: () => void }) {
   const prefs = usePrefs();
   const hidden = useStories()?.hidden ?? 0;
@@ -20,8 +17,7 @@ export function CustomizeSheet({ onClose }: { onClose: () => void }) {
     <Sheet onClose={onClose} label="Customize">
       {(close) => (
         <>
-          <h2 className="px-3.5 text-lg font-semibold">Customize</h2>
-          <h3 className={title}>Stories</h3>
+          <h2 className="px-3.5 pb-2 text-lg font-semibold">Customize</h2>
           <SwitchRow
             icon={StoryIcon}
             label="Stories on home"
@@ -54,8 +50,6 @@ export function CustomizeSheet({ onClose }: { onClose: () => void }) {
               </span>
             </button>
           )}
-          <h3 className={title}>App</h3>
-          <AppSwitches onNotice={setNotice} />
           {notice && (
             <p role="status" className="px-3.5 pt-2 text-sm text-muted">
               {notice}
