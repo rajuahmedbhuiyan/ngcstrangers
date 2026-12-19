@@ -188,12 +188,9 @@ export function FriendsSheet({
                         onFocus={() => getReady(f)}
                         onClick={() => {
                           const href = `/friends/${f.id}`;
-                          if (onNavigate) {
-                            close();
-                            setTimeout(() => onNavigate(href), 230);
-                          } else {
-                            router.push(href, navOptions(href));
-                          }
+                          close();
+                          // Once the sheet is gone, so it isn't still there while the chat opens.
+                          setTimeout(() => (onNavigate ? onNavigate(href) : router.push(href, navOptions(href))), 230);
                         }}
                         className="flex w-full items-center gap-3 rounded-2xl px-2 py-2.5 text-left transition hover:bg-fg/5"
                       >

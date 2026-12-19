@@ -82,23 +82,40 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /** A tiny store: the same data for the row of stories, the viewer and the upload ring. */
-function store<T>(initial: T) {
+function store<T>(
+  initial: T,
+  /** What this browser kept from last time, asked for once, when it's first needed. */
+  load?: () => T,
+) {
   let value = initial;
+  let loaded = !load;
+  const get = () => {
+    if (!loaded && typeof window !== "undefined") {
+      loaded = true;
+      try {
+        value = load!();
+      } catch {
+        // Blocked or broken: start over.
+      }
+    }
+    return value;
+  };
   const listeners = new Set<() => void>();
   const subscribe = (l: () => void) => {
     listeners.add(l);
     return () => void listeners.delete(l);
   };
   return {
-    get: () => value,
+    get,
     set: (next: T) => {
+      loaded = true;
       value = next;
       listeners.forEach((l) => l());
     },
     use: () =>
       useSyncExternalStore(
         subscribe,
-        () => value,
+        get,
         () => initial,
       ),
   };
@@ -106,10 +123,42 @@ function store<T>(initial: T) {
 
 // ---------- the stories ----------
 
-const data = store<Stories | null>(null);
+const DAY_MS = 24 * 60 * 60_000;
+const LIST_KEY = "ngc_stories";
+/** Links to the pictures and videos work for at least this long. A list older than this isn't shown again. */
+const LINKS_MS = 2 * 60 * 60_000;
+/** Strangers are shuffled anew on every visit, but stay put while the page is open, and while a kept list is used. */
+let seed = Math.random().toString(36).slice(2);
+/** When the list came from the server. */
+let listAt = 0;
+
+/** The list as it was last, also after a reload: it's there at once, and brought up to date without anyone noticing. */
+const data = store<Stories | null>(null, () => {
+  const kept = JSON.parse(localStorage.getItem(LIST_KEY) ?? "null");
+  const age = Date.now() - kept?.at;
+  // Another person's list, after switching with a backup code, doesn't count.
+  if (kept?.owner !== getClientId() || !(age >= 0 && age < LINKS_MS)) {
+    localStorage.removeItem(LIST_KEY);
+    return null;
+  }
+  const isUp = (s: Story) => Date.parse(s.at) > Date.now() - DAY_MS;
+  const list: Stories = kept.list;
+  const stillUp = changePeople(list, (p) => ({ ...p, stories: p.stories.filter(isUp) }));
+  const shown = { ...stillUp, mine: list.mine.filter(isUp) };
+  ({ seed, at: listAt } = kept);
+  return shown;
+});
+
+function setList(list: Stories) {
+  data.set(list);
+  try {
+    localStorage.setItem(LIST_KEY, JSON.stringify({ owner: getClientId(), at: listAt, seed, list }));
+  } catch {
+    // Full or blocked: it's still in memory.
+  }
+}
+
 let latest = 0;
-/** Strangers are shuffled anew on every visit, but stay put while the page is open. */
-const seed = Math.random().toString(36).slice(2);
 
 let refreshing: Promise<void> = Promise.resolve();
 
@@ -126,12 +175,15 @@ async function fetchStories(mine: number) {
     const now = data.get();
     const until = now?.strangers.length ? `&until=${now.next ?? "end"}` : "";
     const friendsOnly = getPrefs().strangerStories ? "" : "&strangers=0";
+    const askedAt = Date.now();
     const fresh = await request<Stories>(`?seed=${seed}${until}${friendsOnly}`);
-    if (mine === latest) data.set(fresh);
+    if (mine !== latest) return;
+    listAt = askedAt;
+    setList(fresh);
   } catch (err) {
     // Offline: keep showing what we have. A server from before stories: there are none.
     if (String(err).includes("404")) {
-      data.set({ ready: false, mine: [], friends: [], strangers: [], next: null, hidden: 0 });
+      setList({ ready: false, mine: [], friends: [], strangers: [], next: null, hidden: 0 });
     }
   }
 }
@@ -168,7 +220,7 @@ export function loadMoreStories(): Promise<boolean> {
       if (!now || now.next !== after) return false; // refreshed meanwhile
       const have = new Set(now.strangers.map((p) => p.id));
       const more = page.strangers.filter((p) => !have.has(p.id));
-      data.set({ ...now, strangers: [...now.strangers, ...more], next: page.next });
+      setList({ ...now, strangers: [...now.strangers, ...more], next: page.next });
       return more.length > 0;
     })
     .catch(() => false)
@@ -210,7 +262,7 @@ const changePeople = (s: Stories, fn: (p: StoryPerson) => StoryPerson): Stories 
 
 const change = (fn: (s: Stories) => Stories) => {
   const now = data.get();
-  if (now) data.set(fn(now));
+  if (now) setList(fn(now));
 };
 
 /** My own stories right now, oldest first. */
@@ -324,27 +376,14 @@ export function replyToStory(friendId: string, storyId: string, text: string): P
 // ---------- which ones I've seen (this device only) ----------
 
 const SEEN_KEY = "ngc_seen_stories";
-const DAY_MS = 24 * 60 * 60_000;
 const NONE: Record<string, number> = {};
-const seen = store<Record<string, number>>(NONE);
-let seenLoaded = false;
-
-function readSeen() {
-  if (!seenLoaded && typeof localStorage !== "undefined") {
-    seenLoaded = true;
-    try {
-      const saved: Record<string, number> = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}");
-      const recent = Object.entries(saved).filter(([, at]) => at > Date.now() - DAY_MS);
-      seen.set(Object.fromEntries(recent));
-    } catch {
-      // Start over.
-    }
-  }
-  return seen.get();
-}
+const seen = store<Record<string, number>>(NONE, () => {
+  const saved: Record<string, number> = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}");
+  return Object.fromEntries(Object.entries(saved).filter(([, at]) => at > Date.now() - DAY_MS));
+});
 
 export function markSeen(id: string) {
-  const now = readSeen();
+  const now = seen.get();
   if (now[id]) return;
   const next = { ...now, [id]: Date.now() };
   try {
@@ -355,11 +394,7 @@ export function markSeen(id: string) {
   seen.set(next);
 }
 
-export function useSeen(): Record<string, number> {
-  const now = seen.use();
-  useEffect(() => void readSeen(), []);
-  return now;
-}
+export const useSeen = () => seen.use();
 
 // ---------- posting ----------
 
