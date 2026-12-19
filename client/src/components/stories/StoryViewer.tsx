@@ -611,7 +611,7 @@ export function StoryViewer({
           {(closeSheet) =>
             mine ? (
               <div className="flex flex-col text-fg">
-                <p className="px-3.5 pb-1 text-sm text-muted">Who can see it</p>
+                <p className="px-3.5 pb-1 text-sm text-muted">Who can see all your stories</p>
                 {AUDIENCES.map(({ id, label, note, icon: Icon }) => (
                   <button
                     key={id}
@@ -621,7 +621,8 @@ export function StoryViewer({
                     className={menuRow}
                     onClick={async () => {
                       closeSheet();
-                      if (id !== audience) await attempt(() => setStoryAudience(story.id, id));
+                      if (id !== audience || live?.mine.some((s) => s.audience !== id))
+                        await attempt(() => setStoryAudience(story.id, id));
                     }}
                   >
                     <Icon className="size-5 text-muted" />

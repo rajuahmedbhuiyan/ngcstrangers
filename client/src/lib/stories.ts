@@ -213,9 +213,17 @@ const change = (fn: (s: Stories) => Stories) => {
   if (now) data.set(fn(now));
 };
 
+/** My own stories right now, oldest first. */
+export const myStories = () => data.get()?.mine ?? [];
+
+/** For the story being shared now. */
+let sharingWith: Audience = "friends";
+
+/** Who can see my stories: all of them, whichever one it's changed on. */
 export async function setStoryAudience(id: string, audience: Audience) {
   await request<void>(`/${id}`, { method: "PATCH", body: JSON.stringify({ audience }) });
-  change((s) => ({ ...s, mine: s.mine.map((m) => (m.id === id ? { ...m, audience } : m)) }));
+  sharingWith = audience;
+  change((s) => ({ ...s, mine: s.mine.map((m) => ({ ...m, audience })) }));
 }
 
 export async function deleteStory(id: string) {
@@ -439,7 +447,8 @@ function send({ file, thumb }: Prepared, audience: Audience, onProgress: (part: 
 
 /** Shares a story in the background. `progress` is how far the shrinking is when this is called, and later. */
 export async function shareStory(preparing: Promise<Prepared>, shrinking: () => number, audience: Audience) {
-  retry = () => void shareStory(preparing, shrinking, audience);
+  sharingWith = audience;
+  retry = () => void shareStory(preparing, shrinking, sharingWith);
   // The first half of the ring is shrinking, the second half sending.
   const show = (progress: number) => upload.set({ progress, error: null });
   show(shrinking() / 2);
@@ -447,7 +456,7 @@ export async function shareStory(preparing: Promise<Prepared>, shrinking: () => 
   try {
     const ready = await preparing;
     clearInterval(timer);
-    await send(ready, audience, (part) => show(0.5 + part * 0.48));
+    await send(ready, sharingWith, (part) => show(0.5 + part * 0.48));
     await refreshStories();
     dismissUpload();
   } catch (err) {

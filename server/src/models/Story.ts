@@ -12,6 +12,7 @@ const storySchema = new Schema({
     type: new Schema({ name: String, gender: String, photo: String }, { _id: false }),
     default: () => ({}),
   },
+  /** The same on all of someone's stories: changing one changes the others. */
   audience: { type: String, enum: AUDIENCES, required: true },
   kind: { type: String, enum: ["image", "video"], required: true },
   key: { type: String, required: true },

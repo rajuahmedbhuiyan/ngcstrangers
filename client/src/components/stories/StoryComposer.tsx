@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CloseIcon, ImageIcon, MuteIcon, PauseIcon, PlayIcon, SpeakerIcon } from "@/components/chat/Icons";
-import { type Audience, type Prepared, prepareStory, problemText, shareStory } from "@/lib/stories";
+import { type Audience, type Prepared, myStories, prepareStory, problemText, shareStory } from "@/lib/stories";
 import { useBackToClose } from "@/lib/useBackToClose";
 import { useScrollLock } from "@/lib/useScrollLock";
 import type { Clip } from "@/lib/video";
@@ -15,7 +15,10 @@ const SETTLE_MS = 400;
 const round =
   "absolute bottom-3 flex size-11 items-center justify-center rounded-full bg-black/45 ring-1 ring-white/25 active:scale-95";
 const LAST_KEY = "ngc_story_audience";
+/** The one my other stories have, or else the last one chosen. */
 const lastAudience = (): Audience => {
+  const now = myStories().at(-1)?.audience;
+  if (now) return now;
   const a = localStorage.getItem(LAST_KEY);
   return a === "everyone" || a === "me" ? a : "friends";
 };

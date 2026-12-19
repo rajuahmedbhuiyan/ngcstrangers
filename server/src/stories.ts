@@ -350,8 +350,8 @@ export function createStories(
 
   // ---------- my own ----------
 
-  /** Who is sending one now, and from where. */
-  const uploading = new Map<string, string | null>();
+  /** Who is sending one now, from where, and who can see their stories if they changed that meanwhile. */
+  const uploading = new Map<string, { from: string | null; audience?: Audience }>();
   /** Everyone together, so made-up browser ids can't keep the server busy. */
   const allowUpload = rateLimiter(200, 10 * 60_000);
   const allowUploadFrom = limitPer(50, 10 * 60_000);
@@ -365,9 +365,9 @@ export function createStories(
     const from = addressOf(req);
     if (uploading.has(me) || uploading.size >= UPLOADS_AT_ONCE) return no(503, "busy");
     // One place can't take all of them.
-    const fromHere = from === null ? 0 : [...uploading.values()].filter((a) => a === from).length;
+    const fromHere = from === null ? 0 : [...uploading.values()].filter((u) => u.from === from).length;
     if (fromHere >= UPLOADS_AT_ONCE - 1) return no(503, "busy");
-    uploading.set(me, from);
+    uploading.set(me, { from });
     res.on("close", () => uploading.delete(me));
     if (!allowUploadFrom(from) || !allowUpload()) return no(429, "rate_limited");
     const [count, [total]] = await Promise.all([
@@ -379,11 +379,18 @@ export function createStories(
     next();
   }
 
+  /** Someone's stories all have the same audience. Answers whether any had another one. */
+  async function shareAll(owner: string, audience: Audience) {
+    const { modifiedCount } = await Story.updateMany({ owner, audience: { $ne: audience } }, { $set: { audience } });
+    return modifiedCount > 0;
+  }
+
   const readBody = express.raw({ type: "multipart/form-data", limit: VIDEO_MAX + 512 * 1024 });
 
-  /** Form fields: `file` (photo or MP4), `thumb` (a small picture, for videos) and `audience`. */
+  /** Form fields: `file` (photo or MP4), `thumb` (a small picture, for videos) and `audience`, which then also goes for their other stories. */
   router.post("/", admit, readBody, async (req, res) => {
     const me = ownerFrom(req)!;
+    const sending = uploading.get(me);
     const no = (status: number, error: string) => void res.status(status).json({ error });
     if (!Buffer.isBuffer(req.body)) return no(400, "bad_file");
     const form = await new Response(new Uint8Array(req.body), { headers: { "Content-Type": req.header("content-type")! } })
@@ -393,9 +400,9 @@ export function createStories(
       const f = form?.get(name);
       return f && typeof f !== "string" ? Buffer.from(await f.arrayBuffer()) : null;
     };
-    const audience = form?.get("audience");
+    const asked = form?.get("audience");
     const file = await part("file");
-    if (!file || !isAudience(audience)) return no(400, "bad_file");
+    if (!file || !isAudience(asked)) return no(400, "bad_file");
 
     const video = await readVideo(file);
     let media: { kind: "image" | "video"; data: Buffer; type: string; ext: string; w: number; h: number; duration?: number };
@@ -421,6 +428,8 @@ export function createStories(
         putFile(key, media.data, media.type, keep),
         thumb && thumbKey && putFile(thumbKey, thumb, "image/webp", keep),
       ]);
+      const othersChanged = await shareAll(me, sending?.audience ?? asked);
+      const audience = sending?.audience ?? asked;
       const at = new Date();
       const s = await Story.create({
         owner: me,
@@ -437,7 +446,7 @@ export function createStories(
         expiresAt: new Date(at.getTime() + DAY_MS),
       });
       res.status(201).json({ ...(await view(s.toObject())), audience, reactions: {}, views: 0 });
-      if (audience !== "me") tellLater(me);
+      if (othersChanged || audience !== "me") tellLater(me);
     } catch (err) {
       console.error("story upload failed", err);
       void removeFiles(thumbKey ? [key, thumbKey] : [key]);
@@ -445,13 +454,17 @@ export function createStories(
     }
   });
 
+  /** Changes who can see this story, and with it all my others. */
   router.patch("/:id", async (req, res) => {
     const me = ownerFrom(req);
     const { audience } = (req.body ?? {}) as Record<string, unknown>;
     if (!me || !isAudience(audience) || !mongoose.isValidObjectId(req.params.id)) return void res.status(400).end();
-    const { matchedCount } = await Story.updateOne({ _id: req.params.id, owner: me }, { $set: { audience } });
-    res.status(matchedCount ? 204 : 404).end();
-    if (matchedCount) tellLater(me);
+    if (!(await Story.exists({ _id: req.params.id, owner: me }))) return void res.status(404).end();
+    const sending = uploading.get(me);
+    if (sending) sending.audience = audience;
+    const changed = await shareAll(me, audience);
+    res.status(204).end();
+    if (changed) tellLater(me);
   });
 
   router.delete("/:id", async (req, res) => {

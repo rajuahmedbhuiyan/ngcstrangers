@@ -48,7 +48,8 @@ To test, open two browser windows (one normal, one private/incognito) and press 
   who aren't muted and only while they aren't using the site anywhere (on a computer, a window they're not working in doesn't count). `client/public/sw.js` shows them and is only installed for people who turn
   alerts on; the names shown never leave the browser. On iPhone the site must be added to the Home Screen first. Browsers
   that get them are in `pushdevices`. Needs the `VAPID_` variables (see Deploy).
-- **Stories** (top of the home page): a photo or a video for friends, everyone or only yourself, gone after 24 hours. Friends'
+- **Stories** (top of the home page): a photo or a video for friends, everyone or only yourself, gone after 24 hours. That
+  choice is the same for all of a person's stories: changing it on one, or sharing a new one with another, changes them all. Friends'
   stories come first, then strangers' in a random order that's new on every visit, 15 people at a time as the row or the
   viewer is scrolled. Only the tiles near the screen are in the page (`StoryTray.tsx`). Anyone can hide a person's stories or report one (3 reports hide it from everyone).
   Anyone who can see a story can react: people watching it at that moment see the emoji fly by, and its owner gets the
