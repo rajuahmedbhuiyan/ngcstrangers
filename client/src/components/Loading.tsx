@@ -54,7 +54,7 @@ function LoadingArt() {
   );
 }
 
-/** Shown while saved chats load. Waits a moment before appearing, so quick loads don't flash it. */
+/** Shown while a chat or the saved chats load. Waits a moment before appearing, so quick loads don't flash it. */
 export function Loading() {
   return (
     <div

@@ -20,7 +20,7 @@ import { ReportSheet } from "@/components/chat/SafetySheets";
 import { menuRow } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
 import { timeAgo } from "@/lib/format";
-import { defaultFriendName, useFriendNames } from "@/lib/friends";
+import { friendName, useFriendNames } from "@/lib/friends";
 import { genderLabel } from "@/lib/profile";
 import {
   ME,
@@ -146,7 +146,7 @@ export function StoryViewer({
     p.id === ME
       ? "Your story"
       : p.friend
-        ? (names[p.friend.friendId] ?? defaultFriendName(p.friend.since))
+        ? friendName(names[p.friend.friendId], { since: p.friend.since, name: p.name })
         : p.name || "Stranger";
 
   const root = useRef<HTMLDivElement>(null);

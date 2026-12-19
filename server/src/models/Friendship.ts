@@ -11,6 +11,12 @@ const friendshipSchema = new Schema(
     },
     // clientId -> when they last read the conversation
     reads: { type: Map, of: Date, default: {} },
+    // clientId -> the profile they show others, so their friend sees it while they're offline too. Empty while hidden.
+    profiles: {
+      type: Map,
+      of: new Schema({ name: String, gender: String, photo: String }, { _id: false }),
+      default: undefined,
+    },
   },
   { timestamps: true },
 );

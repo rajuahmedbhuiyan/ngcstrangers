@@ -21,8 +21,8 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 
 self.addEventListener("push", (event) => {
   const show = async () => {
-    const { friendId, since, text } = event.data.json();
-    await self.registration.showNotification((await friendNames())[friendId] ?? defaultName(since), {
+    const { friendId, since, name, text } = event.data.json();
+    await self.registration.showNotification((await friendNames())[friendId] || name || defaultName(since), {
       body: text,
       icon: "/icon-192.png",
       tag: friendId, // one for each friend: a new message replaces the last

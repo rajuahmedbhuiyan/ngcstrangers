@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 export type Gender = "male" | "female";
 export const NAME_MAX = 20;
 
-/** What strangers see about someone. Every part is optional; nothing is set unless you set it. */
+/** What strangers and friends see about someone. Every part is optional; nothing is set unless you set it. */
 export interface Profile {
   name: string | null;
   gender: Gender | null;
@@ -16,7 +16,7 @@ export interface Profile {
 /** My own, as kept in this browser. */
 export interface MyProfile extends Profile {
   photo: string | null;
-  /** Off: strangers see nothing of it. */
+  /** Off: nobody else sees any of it. */
   visible: boolean;
 }
 
@@ -49,13 +49,22 @@ export function setProfile(profile: MyProfile) {
   listeners.forEach((l) => l());
 }
 
-/** What goes to the server, and from there to strangers: nothing at all while hidden. */
+/** What goes to the server, and from there to strangers and friends: nothing at all while hidden. */
 export function publicProfile(): Profile {
   const { name, gender, photo, visible } = getProfile();
   return visible ? { name, gender, photo } : { name: null, gender: null, photo: null };
 }
 
-/** Runs whenever the profile changes (here, not in other tabs). Returns the unsubscribe. */
+// Changed or hidden in another tab: without this, this tab would keep sending the old one.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== KEY && e.key !== null) return;
+    cache = null;
+    listeners.forEach((l) => l());
+  });
+}
+
+/** Runs whenever the profile changes, also in another tab. Returns the unsubscribe. */
 export function onProfileChange(listener: () => void) {
   listeners.add(listener);
   return () => void listeners.delete(listener);

@@ -39,6 +39,8 @@ export interface FriendNote {
   friendId: string;
   /** For the name a friend without one gets. The names people give are only in their browser, which adds them itself. */
   since: Date;
+  /** What they call themselves, if they show it. */
+  name?: string | null;
   text: string;
 }
 
@@ -52,11 +54,11 @@ export function createPush(io: Server, roomOf: (clientId: string) => string) {
   }
 
   /** Tells a friend about a message if they aren't here to see it. Never throws, and nobody waits for it. */
-  async function notify(to: string, { friendId, since, text }: FriendNote): Promise<void> {
+  async function notify(to: string, { friendId, since, name, text }: FriendNote): Promise<void> {
     if (!ready || isLooking(to)) return;
     try {
       const devices = await PushDevice.find({ owner: to, muted: { $ne: friendId } }).lean();
-      const payload = JSON.stringify({ friendId, since, text: text.slice(0, TEXT_MAX) });
+      const payload = JSON.stringify({ friendId, since, name, text: text.slice(0, TEXT_MAX) });
       await Promise.all(
         devices.map(async ({ _id, endpoint, keys }) => {
           try {

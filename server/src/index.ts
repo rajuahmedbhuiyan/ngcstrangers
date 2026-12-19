@@ -257,8 +257,10 @@ io.on("connection", (socket) => {
   trackPhotos(socket);
   trackProfile(socket, (profile) => {
     matchmaker.updateProfile(socket.id, profile);
+    friends.profileChanged(socket.data.clientId, profile);
     stories.profileChanged(socket.data.clientId, profile).catch((err) => console.error("story profile failed", err));
   });
+  friends.profileChanged(socket.data.clientId, socket.data.profile); // may have changed while they were away
 
   socket.on("find", () => void matchmaker.find(socket));
   socket.on("friend_respond", (yes: unknown) => void matchmaker.friendRespond(socket.id, yes === true));

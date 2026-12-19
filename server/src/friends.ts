@@ -75,6 +75,13 @@ export function profileOf(io: Server, clientId: string): Partial<Profile> {
   return {};
 }
 
+/** What a friend gets to see of it. */
+const shownProfile = (p?: { name?: string | null; gender?: string | null; photo?: string | null } | null) => ({
+  name: p?.name ?? null,
+  gender: p?.gender ?? null,
+  photo: p?.photo ?? null,
+});
+
 const reactionsFor = (reactions: { by?: string | null; emoji?: string | null }[] | null | undefined, me: string) =>
   Object.fromEntries((reactions ?? []).map((r) => [r.by === me ? "me" : "friend", r.emoji]));
 const otherOf = (members: string[], me: string) => members.find((m) => m !== me) ?? me;
@@ -100,7 +107,13 @@ export function createFriends(
    * Called when both people said yes. Their chat so far becomes the start of the friend chat.
    * Returns the friendship id (existing or new).
    */
-  async function makeFriends(a: string, b: string, history: SharedMessage[]): Promise<string> {
+  async function makeFriends(
+    a: string,
+    b: string,
+    history: SharedMessage[],
+    /** Profiles to start with, for someone who isn't here now. */
+    profiles: Record<string, Partial<Profile>> = {},
+  ): Promise<string> {
     const members = [a, b].sort();
     const doc = await Friendship.findOneAndUpdate(
       { key: members.join("|") },
@@ -110,7 +123,12 @@ export function createFriends(
     const id = String(doc._id);
     await keepMessages(id, history);
     const now = new Date(); // both are here reading it, so nothing starts as unread
-    await Friendship.updateOne({ _id: id }, { $set: { [`reads.${a}`]: now, [`reads.${b}`]: now } });
+    const start: Record<string, unknown> = { [`reads.${a}`]: now, [`reads.${b}`]: now };
+    for (const m of members) {
+      const profile = isOnline(m) ? profileOf(io, m) : profiles[m];
+      if (profile) start[`profiles.${m}`] = shownProfile(profile);
+    }
+    await Friendship.updateOne({ _id: id }, { $set: start });
     for (const m of members) io.to(userRoom(m)).emit("friends_changed");
     return id;
   }
@@ -203,12 +221,12 @@ export function createFriends(
   // ---------- friend requests ----------
 
   /** Both want it: they're friends now, and each gets the name the other shows, to start with. */
-  async function accept(a: string, b: string, names: Record<string, string | null | undefined> = {}) {
+  async function accept(a: string, b: string, asked: Record<string, Partial<Profile>> = {}) {
     await FriendRequest.deleteMany({ $or: [{ from: a, to: b }, { from: b, to: a }] });
-    const friendId = await makeFriends(a, b, []);
+    const friendId = await makeFriends(a, b, [], asked);
     changed(a, b, friendId);
     for (const [to, about] of [[a, b], [b, a]]) {
-      const name = profileOf(io, about).name ?? names[about];
+      const name = profileOf(io, about).name ?? asked[about]?.name;
       if (name) io.to(userRoom(to)).emit("friend_named", { friendId, name });
     }
     return friendId;
@@ -219,7 +237,7 @@ export function createFriends(
     const already = await Friendship.findOne({ members: { $all: [from, to] } }, { _id: 1 }).lean();
     if (already) return { friendId: String(already._id) };
     const theirs = await FriendRequest.findOne({ from: to, to: from }).lean();
-    if (theirs) return { friendId: await accept(from, to, { [to]: theirs.name }) };
+    if (theirs) return { friendId: await accept(from, to, { [to]: shownProfile(theirs) as Profile }) };
     const today = await FriendRequest.countDocuments({ from, at: { $gt: new Date(Date.now() - 24 * 60 * 60_000) } });
     if (today >= ASKS_A_DAY) return null;
     const { name, gender, photo } = profileOf(io, from);
@@ -230,6 +248,39 @@ export function createFriends(
     );
     if (upsertedCount) io.to(userRoom(to)).emit("friends_changed");
     return { friendId: null };
+  }
+
+  const savingProfile = new Map<string, Promise<void>>();
+
+  /** Someone connected, or changed or hid their profile: their friends see that right away. Never throws. */
+  function profileChanged(clientId: string, profile: Profile) {
+    // One at a time for each person, so quickly hiding and showing it ends up right.
+    const saved = (savingProfile.get(clientId) ?? Promise.resolve())
+      .then(() => saveProfile(clientId, profile))
+      .catch((err) => console.error("friend profile failed", err))
+      .finally(() => {
+        if (savingProfile.get(clientId) === saved) savingProfile.delete(clientId);
+      });
+    savingProfile.set(clientId, saved);
+  }
+
+  async function saveProfile(clientId: string, profile: Profile) {
+    if (mongoose.connection.readyState === 0) return;
+    const now = shownProfile(profile);
+    const docs = await Friendship.find({ members: clientId }, { members: 1, profiles: 1 }).lean();
+    const outdated = docs.filter((f) => {
+      const before = shownProfile((f.profiles as unknown as Record<string, Partial<Profile>> | undefined)?.[clientId]);
+      return before.name !== now.name || before.gender !== now.gender || before.photo !== now.photo;
+    });
+    if (!outdated.length) return;
+    await Friendship.updateMany(
+      { _id: { $in: outdated.map((f) => f._id) } },
+      { $set: { [`profiles.${clientId}`]: now } },
+      { timestamps: false }, // not news: the friends list keeps its order
+    );
+    for (const f of outdated) {
+      io.to(userRoom(otherOf(f.members, clientId))).emit("friend_profile", { friendId: String(f._id), ...now });
+    }
   }
 
   async function notifyPresence(clientId: string, online: boolean) {
@@ -245,11 +296,15 @@ export function createFriends(
   router.get("/", async (req, res) => {
     const me = ownerFrom(req);
     if (!me) return void res.status(400).json({ error: "Missing client id" });
-    const docs = await Friendship.find({ members: me }).sort({ updatedAt: -1 }).lean();
+    const docs = await Friendship.find({ members: me }).lean();
+    // Newest message (or new friend) first. Not by updatedAt: reading a chat changes that, and would move it up.
+    const newest = (f: (typeof docs)[number]) => Math.max(f.lastMessage?.at?.getTime() ?? 0, f.createdAt.getTime());
+    docs.sort((a, b) => newest(b) - newest(a));
     const list = await Promise.all(
       docs.map(async (f) => {
         const other = otherOf(f.members, me);
         const reads = (f.reads ?? {}) as Record<string, Date>;
+        const profiles = (f.profiles ?? {}) as unknown as Record<string, Partial<Profile>>;
         const unread = await FriendMessage.countDocuments({
           friendshipId: f._id,
           sender: other,
@@ -260,6 +315,7 @@ export function createFriends(
           id: String(f._id),
           since: f.createdAt,
           online: isOnline(other),
+          ...shownProfile(profiles[other]),
           unread,
           lastMessage: f.lastMessage
             ? { from: f.lastMessage.sender === me ? "me" : "friend", text: f.lastMessage.text, at: f.lastMessage.at }
@@ -320,7 +376,7 @@ export function createFriends(
     const request = await FriendRequest.findOne({ _id: id, to: me, declined: { $ne: true } }).lean();
     if (!request || isBlocked(me, request.from)) return void res.status(404).json({ error: "Not found" });
     if (answer === "accept") {
-      return void res.json({ friendId: await accept(me, request.from, { [request.from]: request.name }) });
+      return void res.json({ friendId: await accept(me, request.from, { [request.from]: shownProfile(request) as Profile }) });
     }
     await FriendRequest.updateOne({ _id: id }, { $set: { declined: true } });
     io.to(userRoom(me)).emit("friends_changed");
@@ -365,6 +421,7 @@ export function createFriends(
       id: String(f._id),
       since: f.createdAt,
       online: isOnline(other),
+      ...shownProfile(f.profiles?.get(other)),
       theirLastRead: f.reads?.get(other) ?? null,
       messages: messages.reverse().map((m) => ({
         id: String(m._id),
@@ -578,7 +635,8 @@ export function createFriends(
       io.to(userRoom(me)).emit("dm", { friendId: String(f._id), msg: { ...viewFor(me), tempId } });
       if (other === me) return;
       io.to(userRoom(other)).emit("dm", { friendId: String(f._id), msg: viewFor(other) });
-      void notify(other, { friendId: String(f._id), since: f.createdAt, text }); // the message is already out: nobody waits for this
+      const { name } = profileOf(io, me);
+      void notify(other, { friendId: String(f._id), since: f.createdAt, name, text }); // the message is already out: nobody waits for this
     }
 
     socket.on("dm_send", async (payload: unknown) => {
@@ -709,5 +767,5 @@ export function createFriends(
     });
   }
 
-  return { router, attach, ask, friendshipOf, makeFriends, keepMessages, markRead, unsendKept };
+  return { router, attach, ask, profileChanged, friendshipOf, makeFriends, keepMessages, markRead, unsendKept };
 }

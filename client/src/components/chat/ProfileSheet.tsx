@@ -30,7 +30,7 @@ async function upload({ blob, w, h }: Shrunk): Promise<{ url?: string; error?: s
   }
 }
 
-/** Optional photo, name and gender that strangers see, and a switch to hide them all. Nothing is required. */
+/** Optional photo, name and gender that strangers and friends see, and a switch to hide them all. Nothing is required. */
 export function ProfileSheet({ onClose }: { onClose: () => void }) {
   const [saved] = useState(getProfile);
   const [name, setName] = useState(saved.name ?? "");
@@ -88,7 +88,7 @@ export function ProfileSheet({ onClose }: { onClose: () => void }) {
         <>
           <h2 className="text-lg font-semibold">Your profile</h2>
           <p className="mt-1 text-sm text-muted">
-            Everything here is optional and public: any stranger you chat with can see it.
+            Everything here is optional and public: strangers you chat with and your friends can see it.
           </p>
           <form
             className="mt-4"
@@ -182,9 +182,9 @@ export function ProfileSheet({ onClose }: { onClose: () => void }) {
               className="mt-4 flex w-full items-center gap-3 text-left"
             >
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="text-[15px] font-semibold">Visible to strangers</span>
+                <span className="text-[15px] font-semibold">Visible to others</span>
                 <span className="text-[13px] text-muted">
-                  {visible ? "They see your photo, name and gender." : "Hidden. They only see “Stranger”."}
+                  {visible ? "Strangers and friends see your photo, name and gender." : "Hidden from strangers and friends."}
                 </span>
               </span>
               <Toggle on={visible} />

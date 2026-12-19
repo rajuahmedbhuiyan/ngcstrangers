@@ -12,7 +12,7 @@ import { PhotoViewer } from "@/components/chat/Photo";
 import { BlockSheet, ReportSheet } from "@/components/chat/SafetySheets";
 import { UnsendSheet } from "@/components/chat/UnsendSheet";
 import { FriendAvatar } from "@/components/friends/Avatar";
-import { MessagesSkeleton } from "@/components/friends/ChatSkeleton";
+import { Loading } from "@/components/Loading";
 import { MenuAction, MenuPopover } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
 import { SwitchRow } from "@/components/SwitchRow";
@@ -24,6 +24,7 @@ import {
   chatOnItsWay,
   defaultFriendName,
   forgetChat,
+  friendName,
   getFriend,
   getFriendPhoto,
   isFriendMuted,
@@ -37,10 +38,12 @@ import {
   useFriendNames,
   type FriendDetail,
   type FriendMessage,
+  type FriendProfile,
 } from "@/lib/friends";
 import { BACK, FORWARD, navOptions } from "@/lib/nav";
 import { clearFriendAlert, notifyFriend } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
+import { genderLabel, type Profile } from "@/lib/profile";
 import { ImageLoaderContext, rememberImage, renameImage, shrinkImage } from "@/lib/image";
 import { placeBar, type BarPlace } from "@/lib/reactionBar";
 import { getSocket, useConnected } from "@/lib/socket";
@@ -118,7 +121,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
 
   // Loaded ahead from the friends list, or opened before: there right away, and brought up to date below.
   const [known] = useState(() => knownChat(id));
-  const [meta, setMeta] = useState<{ since: string; online: boolean } | null>(known ?? null);
+  const [meta, setMeta] = useState<({ since: string; online: boolean } & Partial<Profile>) | null>(known ?? null);
   const [messages, setMessages] = useState<Line[]>(() => known?.messages.map(toLine) ?? []);
   const [theirLastRead, setTheirLastRead] = useState<string | null>(known?.theirLastRead ?? null);
   const [typing, setTyping] = useState(false);
@@ -163,14 +166,15 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   const typingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const theirTypingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  const name = names[id] ?? (meta ? defaultFriendName(meta.since) : "Friend");
+  const name = meta ? friendName(names[id], meta) : (names[id] ?? "Friend");
+  const gender = genderLabel(meta?.gender ?? null);
   const nameRef = useRef(name);
   useEffect(() => {
     nameRef.current = name;
   }, [name]);
 
   const show = useCallback((d: FriendDetail, askedAt: string) => {
-    setMeta({ since: d.since, online: d.online });
+    setMeta({ since: d.since, online: d.online, name: d.name, gender: d.gender, photo: d.photo });
     // One can be taken back while the chat is loading.
     const loaded = d.messages.map(toLine).map((m) => (unsentIds.current.has(m.id) ? asUnsent(m) : m));
     setMessages((prev) => withNewer(prev, loaded, askedAt));
@@ -257,6 +261,9 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     const onPresence = ({ friendId, online }: { friendId: string; online: boolean }) => {
       if (friendId === id) setMeta((m) => (m ? { ...m, online } : m));
     };
+    const onProfile = ({ friendId, ...profile }: FriendProfile) => {
+      if (friendId === id) setMeta((m) => (m ? { ...m, ...profile } : m));
+    };
     const onRemoved = ({ friendId }: { friendId: string }) => {
       if (friendId === id) friendGone();
     };
@@ -285,6 +292,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     socket.on("dm_typing", onTyping);
     socket.on("dm_read", onRead);
     socket.on("friend_presence", onPresence);
+    socket.on("friend_profile", onProfile);
     socket.on("friend_removed", onRemoved);
     socket.on("connect", load); // catch up on anything missed while offline
     document.addEventListener("visibilitychange", markRead);
@@ -301,6 +309,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
       socket.off("dm_typing", onTyping);
       socket.off("dm_read", onRead);
       socket.off("friend_presence", onPresence);
+      socket.off("friend_profile", onProfile);
       socket.off("friend_removed", onRemoved);
       socket.off("connect", load);
       document.removeEventListener("visibilitychange", markRead);
@@ -569,9 +578,12 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
             className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-1 text-left"
             title="Rename"
           >
-            <FriendAvatar id={id} name={name} online={removed ? undefined : meta?.online} />
+            <FriendAvatar id={id} name={name} photo={meta?.photo} online={removed ? undefined : meta?.online} />
             <span className="min-w-0">
-              <span className="block truncate font-semibold">{name}</span>
+              <span className="block truncate font-semibold">
+                {name}
+                {gender && <span className="font-normal text-muted"> · {gender}</span>}
+              </span>
               <span
                 className={`block text-sm ${!connected ? "text-warn-fg" : typing ? "text-accent-fg" : meta?.online ? "text-ok-fg" : "text-muted"}`}
               >
@@ -667,7 +679,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
               </Link>
             </div>
           ) : !meta ? (
-            <MessagesSkeleton />
+            <Loading />
           ) : (
             <>
               <SystemNote>
@@ -799,7 +811,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
                   maxLength={40}
-                  placeholder={meta ? defaultFriendName(meta.since) : "Name"}
+                  placeholder={meta ? meta.name || defaultFriendName(meta.since) : "Name"}
                   className="w-full rounded-2xl border border-line-strong bg-surface-2/50 px-4 py-3 text-[15px] outline-none placeholder:text-subtle focus:border-violet-500"
                 />
                 <div className="mt-4 grid grid-cols-2 gap-2">

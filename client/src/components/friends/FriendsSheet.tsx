@@ -8,7 +8,7 @@ import {
   type FriendRequest,
   type FriendSummary,
   answerRequest,
-  defaultFriendName,
+  friendName,
   loadAhead,
   nameFriendIfUnnamed,
   useFriendNames,
@@ -178,7 +178,8 @@ export function FriendsSheet({
             {!!friends?.length && (
               <ul className="-mx-2 flex flex-col">
                 {friends.map((f) => {
-                  const name = names[f.id] ?? defaultFriendName(f.since);
+                  const name = friendName(names[f.id], f);
+                  const gender = genderLabel(f.gender ?? null);
                   return (
                     <li key={f.id}>
                       <button
@@ -196,9 +197,12 @@ export function FriendsSheet({
                         }}
                         className="flex w-full items-center gap-3 rounded-2xl px-2 py-2.5 text-left transition hover:bg-fg/5"
                       >
-                        <FriendAvatar id={f.id} name={name} online={f.online} />
+                        <FriendAvatar id={f.id} name={name} photo={f.photo} online={f.online} />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate font-semibold">{name}</span>
+                          <span className="block truncate font-semibold">
+                            {name}
+                            {gender && <span className="font-normal text-muted"> · {gender}</span>}
+                          </span>
                           <span className={`block truncate text-sm ${f.unread ? "font-medium text-fg" : "text-muted"}`}>
                             {f.lastMessage
                               ? `${f.lastMessage.from === "me" ? "You: " : ""}${f.lastMessage.text}`

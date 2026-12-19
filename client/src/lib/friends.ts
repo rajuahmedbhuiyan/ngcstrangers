@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { getClientId } from "./clientId";
 import { SERVER_URL } from "./config";
+import type { Profile } from "./profile";
 import { getSocket } from "./socket";
 
-export interface FriendSummary {
+/** With the profile they show, if any (older servers don't send it). */
+export interface FriendSummary extends Partial<Profile> {
   id: string;
   since: string;
   online: boolean;
@@ -31,7 +33,7 @@ export interface FriendMessage {
   unsent?: boolean;
 }
 
-export interface FriendDetail {
+export interface FriendDetail extends Partial<Profile> {
   id: string;
   since: string;
   online: boolean;
@@ -136,6 +138,9 @@ export const reportFriend = (id: string, reason: string, details: string) =>
 export const identitySummary = (clientId: string) =>
   request<{ friends: number; savedChats: number }>("/api/me", undefined, clientId);
 
+/** A friend changed, showed or hid their profile. */
+export type FriendProfile = { friendId: string } & Profile;
+
 /** Live friend list: refreshes on new friends, messages and presence changes. */
 export function useFriends() {
   const [friends, setFriends] = useState<FriendSummary[] | null>(null);
@@ -159,6 +164,8 @@ export function useFriends() {
     const s = getSocket();
     const onPresence = ({ friendId, online }: { friendId: string; online: boolean }) =>
       setFriends((prev) => prev?.map((f) => (f.id === friendId ? { ...f, online } : f)) ?? prev);
+    const onProfile = ({ friendId, ...profile }: FriendProfile) =>
+      setFriends((prev) => prev?.map((f) => (f.id === friendId ? { ...f, ...profile } : f)) ?? prev);
     const onNamed = ({ friendId, name }: { friendId: string; name: string }) => nameFriendIfUnnamed(friendId, name);
     /** Also out of the copy loaded ahead. */
     const onUnsent = ({ friendId }: { friendId: string }) => {
@@ -171,6 +178,7 @@ export function useFriends() {
     s.on("dm", refresh);
     s.on("connect", refresh);
     s.on("friend_presence", onPresence);
+    s.on("friend_profile", onProfile);
     return () => {
       s.off("dm_unsent", onUnsent);
       s.off("friend_named", onNamed);
@@ -178,6 +186,7 @@ export function useFriends() {
       s.off("dm", refresh);
       s.off("connect", refresh);
       s.off("friend_presence", onPresence);
+      s.off("friend_profile", onProfile);
     };
   }, [refresh]);
 
@@ -275,6 +284,10 @@ export function onFriendPrefs(listener: () => void) {
 export function defaultFriendName(since: string) {
   return `Friend from ${new Date(since).toLocaleDateString([], { month: "short", day: "numeric" })}`;
 }
+
+/** The name you gave them, or else the one they show. */
+export const friendName = (given: string | undefined, f: { since: string; name?: string | null }) =>
+  given || f.name || defaultFriendName(f.since);
 
 export function friendHue(id: string) {
   let h = 0;

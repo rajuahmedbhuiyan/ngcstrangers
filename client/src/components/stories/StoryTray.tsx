@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BackIcon, EyeOffIcon, NextIcon, PlusIcon } from "@/components/chat/Icons";
-import { defaultFriendName, useFriendNames } from "@/lib/friends";
+import { friendName, useFriendNames } from "@/lib/friends";
 import { usePrefs } from "@/lib/prefs";
 import {
   ME,
@@ -107,7 +107,7 @@ function StoryRow() {
   const isNew = (p: StoryPerson) => p.stories.some((s) => !seen[s.id]);
   const firstNew = (p: StoryPerson) => (p.id === ME ? 0 : Math.max(p.stories.findIndex((s) => !seen[s.id]), 0));
   const nameOf = (p: StoryPerson) =>
-    p.friend ? (names[p.friend.friendId] ?? defaultFriendName(p.friend.since)) : p.name || "Stranger";
+    p.friend ? friendName(names[p.friend.friendId], { since: p.friend.since, name: p.name }) : p.name || "Stranger";
   const friendList = stories?.friends ?? NOBODY;
   const strangers = stories?.strangers ?? NOBODY;
   const friends = [...friendList.filter(isNew), ...friendList.filter((p) => !isNew(p))];

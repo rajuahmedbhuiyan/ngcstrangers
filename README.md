@@ -38,8 +38,9 @@ To test, open two browser windows (one normal, one private/incognito) and press 
 - A message that couldn't be sent says why, with a "Delete" next to it.
 - Abusive words (English, Bangla, Banglish) are blocked by the server in stranger and friend chats. Edit the list in
   `server/src/moderation/words.ts`, then run `npm test` in `server/`.
-- **Profile** (⋮ menu, optional): photo, name and gender, shown to the strangers you chat with. **Visible to strangers** turns
-  all of it off at once. Photos are turned into WebP and kept in Cloudflare R2 (see Deploy), the rest only in the browser.
+- **Profile** (⋮ menu, optional): photo, name and gender, shown to the strangers you chat with and to your friends (a name
+  you give a friend comes first). **Visible to others** turns all of it off at once. Photos are turned into WebP and kept in
+  Cloudflare R2 (see Deploy). The rest is kept in the browser, and with each friendship so friends see it while you're offline.
 - Links in messages are clickable and open in a new tab.
 - ⋮ menu: end chat, report (stored in `reports` with recent messages), block (never matched again), save,
   sound, dark/light mode, message alerts.
