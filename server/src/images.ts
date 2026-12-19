@@ -1,3 +1,5 @@
+import sharp from "sharp";
+
 /** Photos in chats. The browser shrinks them before sending, so they arrive small (under IMAGE_MAX). */
 
 export const IMAGE_MAX = 200 * 1024;
@@ -32,4 +34,18 @@ export function readImage(raw: unknown): Image | "too_big" | "bad_image" {
   const height = side(h);
   if (!type || !width || !height) return "bad_image";
   return { data: buf, type, w: width, h: height };
+}
+
+/**
+ * The same photo as a WebP, with its real size. Browsers that can't make WebP (Safari) send a JPEG: that's converted.
+ * One that's already WebP is kept as it is, so it doesn't lose quality twice. Fails if it isn't really a photo.
+ */
+export async function asWebp(image: Image): Promise<Image> {
+  const photo = sharp(image.data, { limitInputPixels: 4096 * 4096 });
+  if (image.type === "image/webp") {
+    const { width, height } = await photo.metadata();
+    return { ...image, w: width, h: height };
+  }
+  const { data, info } = await photo.rotate().webp({ quality: 82 }).toBuffer({ resolveWithObject: true });
+  return { data, type: "image/webp", w: info.width, h: info.height };
 }

@@ -3,16 +3,21 @@
 import { LogoMark } from "@/components/LogoMark";
 import { UnreadBadge } from "@/components/friends/UnreadBadge";
 import { totalUnread, useFriends } from "@/lib/friends";
+import type { Profile } from "@/lib/profile";
 import { useOnlineCount } from "@/lib/socket";
 import { ChatMenu, type ChatMenuProps } from "./ChatMenu";
 import { DotsIcon } from "./Icons";
+import { PartnerPhoto } from "./PartnerPhoto";
 
-type Props = { title: string; menuOpen: boolean; onMenuOpen: (open: boolean) => void } & Omit<
-  ChatMenuProps,
-  "open" | "onClose" | "unread"
->;
+type Props = {
+  title: string;
+  /** Who I'm chatting with, for their photo. */
+  partner: Profile | null;
+  menuOpen: boolean;
+  onMenuOpen: (open: boolean) => void;
+} & Omit<ChatMenuProps, "open" | "onClose" | "unread">;
 
-export function ChatHeader({ title, menuOpen, onMenuOpen, ...menu }: Props) {
+export function ChatHeader({ title, partner, menuOpen, onMenuOpen, ...menu }: Props) {
   const online = useOnlineCount();
   const { friends, refresh } = useFriends();
   const unread = totalUnread(friends);
@@ -28,6 +33,7 @@ export function ChatHeader({ title, menuOpen, onMenuOpen, ...menu }: Props) {
         >
           <LogoMark className="size-10" />
         </button>
+        <PartnerPhoto key={partner?.photo} partner={partner} />
         <div className="min-w-0 flex-1">
           <p key={title} className="truncate text-[15px] font-semibold text-fg [animation:fade-up_220ms_ease-out]">
             {title}

@@ -64,6 +64,32 @@ export async function shrinkImage(file: File): Promise<Shrunk> {
   }
 }
 
+/** A profile photo: the middle square, small. The server turns it into WebP, so it goes there in good quality. */
+export async function squarePhoto(file: File, side = 512): Promise<Shrunk> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const from = Math.min(img.naturalWidth, img.naturalHeight);
+    if (!from) throw new Error("empty image");
+    const canvas = document.createElement("canvas");
+    const size = (canvas.width = canvas.height = Math.min(side, from));
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff"; // transparent parts of a PNG would turn black in a JPEG
+    ctx.fillRect(0, 0, size, size);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, (img.naturalWidth - from) / 2, (img.naturalHeight - from) / 2, from, from, 0, 0, size, size);
+    for (const q of [0.92, ...QUALITIES]) {
+      const blob = await toBlob(canvas, canWebp() ? "image/webp" : "image/jpeg", q);
+      if (blob && blob.size <= MAX_BYTES) return { blob, w: size, h: size };
+    }
+    throw new Error("too big");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // ---------- showing photos ----------
 
 /** message id -> picture to show (object URL), or null once it's gone from the server. */

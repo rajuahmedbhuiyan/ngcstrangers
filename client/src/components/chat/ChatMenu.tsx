@@ -3,6 +3,7 @@
 import { UnreadBadge } from "@/components/friends/UnreadBadge";
 import { MenuPopover, menuRow as row } from "@/components/MenuPopover";
 import { useCloseSheet } from "@/components/Sheet";
+import { Toggle } from "@/components/Toggle";
 import { requestAlerts } from "@/lib/notify";
 import { setPref, usePrefs } from "@/lib/prefs";
 import { genderLabel, useProfile } from "@/lib/profile";
@@ -42,26 +43,11 @@ export interface ChatMenuProps {
   onReport: () => void;
   onBlock: () => void;
   onSave: () => void;
-  /** Opens the optional name & gender sheet. */
+  /** Opens the optional profile sheet (photo, name, gender). */
   onProfile: () => void;
   onNotice: (text: string) => void;
   /** Leaving the page (asks first while a chat is live). */
   onNavigate: (href: string) => void;
-}
-
-function Toggle({ on }: { on: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-200 ${on ? "bg-violet-600" : "bg-surface-3"}`}
-    >
-      <span
-        className={`absolute top-1 left-1 size-5 rounded-full bg-white shadow transition-transform duration-200 ease-out ${
-          on ? "translate-x-5" : ""
-        }`}
-      />
-    </span>
-  );
 }
 
 const Divider = () => <div className="mx-3 my-1 h-px bg-line-strong" />;
@@ -69,7 +55,13 @@ const Divider = () => <div className="mx-3 my-1 h-px bg-line-strong" />;
 function MenuList(p: ChatMenuProps) {
   const prefs = usePrefs();
   const profile = useProfile();
-  const profileText = [profile.name, genderLabel(profile.gender)].filter(Boolean).join(" · ");
+  const profileText = [
+    !profile.visible && "Hidden",
+    profile.name,
+    genderLabel(profile.gender),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const close = useCloseSheet();
   /** Close with animation, then act. */
   const act = (fn: () => void) => () => {
@@ -145,10 +137,15 @@ function MenuList(p: ChatMenuProps) {
       <Divider />
 
       <button type="button" className={row} onClick={act(p.onProfile)}>
-        <PersonIcon className="size-5 text-muted" />
+        {profile.photo ? (
+          // eslint-disable-next-line @next/next/no-img-element -- already small, straight from storage
+          <img src={profile.photo} alt="" className="size-5 rounded-full object-cover" />
+        ) : (
+          <PersonIcon className="size-5 text-muted" />
+        )}
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="whitespace-nowrap">Name & gender</span>
-          <span className="truncate text-[13px] font-normal text-muted">{profileText || "Optional"}</span>
+          <span className="whitespace-nowrap">Your profile</span>
+          <span className="truncate text-[13px] font-normal text-muted">{profileText || "Photo, name & gender"}</span>
         </span>
       </button>
       <button

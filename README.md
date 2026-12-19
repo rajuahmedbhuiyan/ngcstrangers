@@ -35,6 +35,8 @@ To test, open two browser windows (one normal, one private/incognito) and press 
 - Reply (tap a message or swipe right) and react (😂 ❤️ 😮 😢 😠 👍).
 - Abusive words (English, Bangla, Banglish) are blocked by the server in stranger and friend chats. Edit the list in
   `server/src/moderation/words.ts`, then run `npm test` in `server/`.
+- **Profile** (⋮ menu, optional): photo, name and gender, shown to the strangers you chat with. **Visible to strangers** turns
+  all of it off at once. Photos are turned into WebP and kept in Cloudflare R2 (see Deploy), the rest only in the browser.
 - Links in messages are clickable and open in a new tab.
 - ⋮ menu: end chat, report (stored in `reports` with recent messages), block (never matched again), save,
   sound, dark/light mode, message alerts.
@@ -71,6 +73,10 @@ is wiped after a crash, up to about a second of messages (or the length of a dat
 - Root Directory `server`, Build Command `npm install --include=dev && npm run build`, Start Command `npm start`.
 - Environment: `MONGODB_URI`. https://ngcstrangers.vercel.app is always allowed; list other frontends in `CLIENT_ORIGIN`,
   separated by commas.
+- Photos (profile and friend chats) need a Cloudflare R2 bucket with public access on (a custom domain, or its `r2.dev` address, which is
+  rate-limited). Set `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_PUBLIC_URL`; see
+  `server/.env.example`. Without them, profile photos are off and friends' photos are kept in MongoDB.
+  Friends' photos are only ever sent through the server, to the two friends: their address in the bucket stays secret.
 - Keep it at one instance: waiting people are matched in memory.
 - It pings itself every 12 minutes so the free plan doesn't put it to sleep (`src/keepAwake.ts`, only active on Render).
 

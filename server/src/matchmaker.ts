@@ -26,8 +26,8 @@ const FRIEND_MIN_MESSAGES = Number(process.env.FRIEND_MIN_MESSAGES) || 10;
 
 type From = "me" | "stranger";
 
-const NO_PROFILE: Profile = { name: null, gender: null };
-const sameProfile = (a: Profile, b: Profile) => a.name === b.name && a.gender === b.gender;
+const NO_PROFILE: Profile = { name: null, gender: null, photo: null };
+const sameProfile = (a: Profile, b: Profile) => a.name === b.name && a.gender === b.gender && a.photo === b.photo;
 type EndReason = "left" | "disconnected";
 
 /** One person's seat in one chat. Survives reloads via its secret token. */
@@ -37,7 +37,7 @@ interface Participant {
   socketId: string | null; // null while away (reloading / reconnecting)
   room: Room;
   graceTimer: NodeJS.Timeout | null;
-  /** Name / gender they chose to show (both optional). */
+  /** Name / gender / photo they chose to show (all optional). */
   profile: Profile;
 }
 
@@ -534,7 +534,7 @@ export class Matchmaker {
 
   // ---------- chat ----------
 
-  /** Someone changed their name or gender: the person they're chatting with sees it right away. */
+  /** Someone changed their name, gender or photo: the person they're chatting with sees it right away. */
   updateProfile(socketId: string, profile: Profile) {
     const p = this.bySocket.get(socketId);
     if (!p || p.room.ended || sameProfile(p.profile, profile)) return;

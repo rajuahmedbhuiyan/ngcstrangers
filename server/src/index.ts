@@ -17,6 +17,7 @@ import { createFriends } from "./friends.js";
 import { keepAwake } from "./keepAwake.js";
 import { isAbusive } from "./moderation/filter.js";
 import { abusiveBlock, trackFilterSetting } from "./moderation/optOut.js";
+import { trackPhotos } from "./photos.js";
 import { trackProfile } from "./profile.js";
 import { PHOTO_TEXT, readImage } from "./images.js";
 import { Matchmaker, type StoredRoom } from "./matchmaker.js";
@@ -170,6 +171,7 @@ io.on("connection", (socket) => {
 
   friends.attach(socket);
   trackFilterSetting(socket);
+  trackPhotos(socket);
   trackProfile(socket, (profile) => matchmaker.updateProfile(socket.id, profile));
 
   socket.on("find", () => void matchmaker.find(socket));

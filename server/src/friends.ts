@@ -1,13 +1,15 @@
+import { randomBytes } from "node:crypto";
 import express from "express";
 import mongoose from "mongoose";
 import type { Server, Socket } from "socket.io";
-import { PHOTO_TEXT, readImage, type Image } from "./images.js";
+import { PHOTO_TEXT, asWebp, readImage, type Image } from "./images.js";
 import { isAbusive } from "./moderation/filter.js";
 import { abusiveBlock } from "./moderation/optOut.js";
 import { ownerFrom, rateLimiter } from "./auth.js";
 import { FriendMessage } from "./models/FriendMessage.js";
 import { Friendship } from "./models/Friendship.js";
 import { QUOTE_MAX, REACTIONS } from "./matchmaker.js";
+import { getFile, putWebp, r2Ready, removeFiles } from "./r2.js";
 
 const MAX_DM_LENGTH = 1000;
 const HISTORY_LIMIT = 1000;
@@ -21,6 +23,26 @@ export interface SharedMessage {
   at: Date;
   replyTo?: { sourceId: string; sender: string; text: string };
   reactions: { by: string; emoji: string }[];
+}
+
+/** A photo in a message: its file in R2, or the picture itself when it has to go in the database. */
+type StoredImage = Omit<Image, "data"> & ({ key: string } | { data: Buffer });
+
+/**
+ * Puts a photo in R2. Its name there is random and never leaves the server: the bucket is public, and this photo is
+ * only for two people (they get it from the route below). If R2 can't be used, the photo still goes through.
+ */
+async function storeImage(image: Image): Promise<StoredImage> {
+  const { data, ...rest } = image;
+  if (!r2Ready) return image;
+  const key = `friends/${randomBytes(24).toString("hex")}.webp`;
+  try {
+    await putWebp(key, data, "private, no-store");
+    return { ...rest, key };
+  } catch (err) {
+    console.error("photo upload failed, keeping it in the database", err);
+    return image;
+  }
 }
 
 const userRoom = (clientId: string) => `client:${clientId}`;
@@ -159,10 +181,20 @@ export function createFriends(io: Server) {
     if (!f || !mongoose.isValidObjectId(req.params.messageId)) return void res.status(404).end();
     // Not lean(): that gives MongoDB's own Binary instead of a Buffer, and the photo would go out empty.
     const m = await FriendMessage.findOne({ _id: req.params.messageId, friendshipId: f._id }, { image: 1 });
-    if (!m?.image?.data) return void res.status(404).end();
-    res.set("Content-Type", m.image.type ?? "image/jpeg");
+    if (!m?.image) return void res.status(404).end();
+    let data: Buffer | null | undefined = m.image.data;
+    if (m.image.key) {
+      try {
+        data = await getFile(m.image.key);
+      } catch (err) {
+        console.error("photo download failed", err);
+        return void res.status(502).end();
+      }
+    }
+    if (!data) return void res.status(404).end();
+    res.set("Content-Type", m.image.key ? "image/webp" : (m.image.type ?? "image/jpeg"));
     res.set("Cache-Control", "private, max-age=31536000, immutable"); // a message's photo never changes
-    res.send(m.image.data);
+    res.send(data);
   });
 
   router.delete("/:id", async (req, res) => {
@@ -170,7 +202,12 @@ export function createFriends(io: Server) {
     if (!me) return void res.status(400).json({ error: "Missing client id" });
     const f = await membership(req.params.id, me);
     if (!f) return void res.status(404).json({ error: "Friend not found" });
+    const photos = await FriendMessage.find(
+      { friendshipId: f._id, "image.key": { $exists: true } },
+      { "image.key": 1 },
+    ).lean();
     await Promise.all([Friendship.deleteOne({ _id: f._id }), FriendMessage.deleteMany({ friendshipId: f._id })]);
+    void removeFiles(photos.map((m) => m.image!.key!));
     for (const m of f.members) {
       io.to(userRoom(m)).emit("friend_removed", { friendId: String(f._id) });
       io.to(userRoom(m)).emit("friends_changed");
@@ -206,7 +243,7 @@ export function createFriends(io: Server) {
     type Friendship = NonNullable<Awaited<ReturnType<typeof membership>>>;
 
     /** Stores a message (text, or a photo with PHOTO_TEXT) and shows it to both people. */
-    async function deliver(f: Friendship, text: string, tempId: string, replyToId: unknown, image?: Image) {
+    async function deliver(f: Friendship, text: string, tempId: string, replyToId: unknown, image?: StoredImage) {
       const target =
         typeof replyToId === "string" && mongoose.isValidObjectId(replyToId)
           ? await FriendMessage.findOne({ _id: replyToId, friendshipId: f._id }, { "image.data": 0 }).lean()
@@ -256,7 +293,7 @@ export function createFriends(io: Server) {
 
     const allowImage = rateLimiter(4, 10_000);
 
-    /** A photo for a friend: stored with the chat in the database (it's small: see IMAGE_MAX). */
+    /** A photo for a friend: turned into WebP and stored in R2. */
     socket.on("dm_image", async (payload: unknown) => {
       const { friendId, tempId: rawTempId, replyTo: replyToId, ...raw } = (payload ?? {}) as Record<string, unknown>;
       const tempId = typeof rawTempId === "string" ? rawTempId.slice(0, 64) : "";
@@ -264,12 +301,22 @@ export function createFriends(io: Server) {
       const image = readImage(raw);
       if (typeof image === "string") return fail(image);
       if (!allowImage()) return fail("rate_limited");
-      const f = await membership(friendId, me);
-      if (!f) return fail("not_friends");
-      await deliver(f, PHOTO_TEXT, tempId, replyToId, image).catch((err) => {
+      try {
+        if (!(await membership(friendId, me))) return fail("not_friends");
+        const webp = await asWebp(image).catch(() => null);
+        if (!webp) return fail("bad_image");
+        const stored = await storeImage(webp);
+        // Uploading takes a moment: they may not be friends anymore.
+        const f = await membership(friendId, me);
+        if (!f) {
+          if ("key" in stored) void removeFiles([stored.key]);
+          return fail("not_friends");
+        }
+        await deliver(f, PHOTO_TEXT, tempId, replyToId, stored);
+      } catch (err) {
         console.error("photo save failed", err);
         fail("server");
-      });
+      }
     });
 
     const allowReact = rateLimiter(15, 3000);

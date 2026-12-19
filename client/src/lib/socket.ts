@@ -5,7 +5,7 @@ import { io, type Socket } from "socket.io-client";
 import { getClientId } from "./clientId";
 import { SERVER_URL } from "./config";
 import { getPrefs } from "./prefs";
-import { getProfile, onProfileChange } from "./profile";
+import { onProfileChange, publicProfile } from "./profile";
 
 let socket: Socket | null = null;
 let onlineCount: number | null = null;
@@ -19,7 +19,7 @@ export function getSocket(): Socket {
       // A function, so every reconnect sends the current word-filter setting too.
       // canCheck: we answer the server's "still searching?" before it pairs us (see the chat page).
       auth: (cb) =>
-        cb({ clientId: getClientId(), filterOff: getPrefs().filterOff, profile: getProfile(), canCheck: true }),
+        cb({ clientId: getClientId(), filterOff: getPrefs().filterOff, profile: publicProfile(), canCheck: true }),
       transports: ["websocket", "polling"],
       timeout: 8000, // give up on a stuck attempt sooner than the default 20s
     });
@@ -28,8 +28,8 @@ export function getSocket(): Socket {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") reconnectNow();
     });
-    // A new name or gender reaches the stranger right away (and goes with every reconnect via auth above).
-    onProfileChange((profile) => socket?.emit("profile", profile));
+    // A changed profile reaches the stranger right away (and goes with every reconnect via auth above).
+    onProfileChange(() => socket?.emit("profile", publicProfile()));
     const connectionChanged = () => connectionListeners.forEach((l) => l());
     socket.on("connect", connectionChanged);
     socket.on("disconnect", (reason) => {

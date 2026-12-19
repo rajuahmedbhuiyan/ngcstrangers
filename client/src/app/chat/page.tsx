@@ -50,7 +50,7 @@ interface ResumeSnapshot {
   seenUpTo: string | null;
   partnerAway: boolean;
   friend: FriendState;
-  /** Name / gender the stranger chose to show (older servers don't send it). */
+  /** Name / gender / photo the stranger chose to show (older servers don't send it). */
   partner?: Profile;
 }
 
@@ -1027,6 +1027,7 @@ function ChatSession() {
     >
       <ChatHeader
         title={title}
+        partner={partner}
         menuOpen={menuOpen}
         onMenuOpen={setMenuOpen}
         canEnd={status === "chatting"}

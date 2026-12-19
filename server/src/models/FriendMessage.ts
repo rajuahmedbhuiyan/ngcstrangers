@@ -16,9 +16,12 @@ const friendMessageSchema = new Schema({
     default: undefined,
   },
   reactions: { type: [new Schema({ by: String, emoji: String }, { _id: false })], default: undefined },
-  /** A photo (at most IMAGE_MAX bytes, shrunk by the browser). `text` then holds PHOTO_TEXT. */
+  /**
+   * A photo. `text` then holds PHOTO_TEXT. `key` is its file in R2; older photos, and ones sent while R2 can't be
+   * used, are here in `data` instead.
+   */
   image: {
-    type: new Schema({ data: Buffer, type: String, w: Number, h: Number }, { _id: false }),
+    type: new Schema({ key: String, data: Buffer, type: String, w: Number, h: Number }, { _id: false }),
     default: undefined,
   },
   /** Someone reacted in the friend chat, so the stranger chat no longer decides the reactions. */
