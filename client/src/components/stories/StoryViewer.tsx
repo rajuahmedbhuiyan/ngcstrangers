@@ -37,6 +37,7 @@ import {
 import { useBackToClose } from "@/lib/useBackToClose";
 import { useScrollLock } from "@/lib/useScrollLock";
 import { AUDIENCES } from "./audience";
+import { DeleteStorySheet } from "./DeleteStorySheet";
 import { StoryActions, floatEmoji } from "./StoryActions";
 import { StoryPanel } from "./StoryPanel";
 
@@ -119,7 +120,7 @@ export function StoryViewer({
   const [held, setHeld] = useState(false);
   const [quiet, setQuiet] = useState(false); // held long enough to hide the names and buttons
   const [away, setAway] = useState(false); // the tab is in the background
-  const [sheet, setSheet] = useState<"menu" | "report" | null>(null);
+  const [sheet, setSheet] = useState<"menu" | "report" | "delete" | null>(null);
   const [sound, setSound] = useState(soundOn);
   const [problem, setProblem] = useState<string | null>(null);
   const names = useFriendNames();
@@ -634,10 +635,7 @@ export function StoryViewer({
                 <button
                   type="button"
                   className={`${menuRow} text-danger-fg`}
-                  onClick={async () => {
-                    closeSheet();
-                    if (await attempt(() => deleteStory(story.id))) remove([story.id]);
-                  }}
+                  onClick={() => setSheet("delete")}
                 >
                   <TrashIcon /> Delete story
                 </button>
@@ -687,6 +685,21 @@ export function StoryViewer({
             )
           }
         </Sheet>
+      )}
+      {sheet === "delete" && story && (
+        <DeleteStorySheet
+          onClose={() => setSheet(null)}
+          onDelete={async () => {
+            try {
+              await deleteStory(story.id);
+            } catch {
+              return "Couldn't delete it. Check your connection and try again.";
+            }
+            setSheet(null);
+            remove([story.id]);
+            return null;
+          }}
+        />
       )}
       {sheet === "report" && story && (
         <ReportSheet
