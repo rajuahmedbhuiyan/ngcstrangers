@@ -6,6 +6,8 @@ export interface Quote {
   id?: string;
   from: From;
   text: string;
+  /** Set when it answers a story. */
+  story?: { id: string; thumb: string | null };
 }
 
 export type Reactions = Partial<Record<From, string>>;
@@ -39,4 +41,6 @@ export const failText = (reason?: string) =>
           ? "Not sent. That photo couldn't be read."
           : reason === "no_answer"
             ? "Not sent. No answer from the server, try again."
-            : "Not sent";
+            : reason === "story_gone"
+              ? "Not sent. This story isn't up anymore."
+              : "Not sent";

@@ -21,24 +21,40 @@ const r2 =
       }
     : null;
 if (!r2) {
-  console.log("Cloudflare R2 is off (see .env.example): no profile photos, and friends' photos go in the database");
+  console.log("Cloudflare R2 is off (see .env.example): no profile photos or stories, and friends' photos go in the database");
 }
 
 export const r2Ready = r2 !== null;
 export const publicUrl = (key: string) => `${r2!.publicUrl}/${key}`;
 
-async function request(method: "GET" | "PUT" | "DELETE", key: string, init?: RequestInit) {
+async function request(method: "GET" | "PUT" | "DELETE", key: string, init?: RequestInit, ms = 10_000) {
   if (!r2) throw new Error("R2 isn't set up");
-  const res = await r2.client.fetch(`${r2.bucket}/${key}`, { ...init, method, signal: AbortSignal.timeout(10_000) });
+  const res = await r2.client.fetch(`${r2.bucket}/${key}`, { ...init, method, signal: AbortSignal.timeout(ms) });
   if (!res.ok && !(method === "GET" && res.status === 404)) {
     throw new Error(`R2 ${method} failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
   }
   return res;
 }
 
-export async function putWebp(key: string, webp: Buffer, cacheControl: string) {
-  const headers = { "Content-Type": "image/webp", "Cache-Control": cacheControl };
-  await request("PUT", key, { body: new Uint8Array(webp), headers });
+export async function putFile(key: string, data: Buffer, type: string, cacheControl: string) {
+  const headers = { "Content-Type": type, "Cache-Control": cacheControl };
+  // Bigger files get longer: a 10 MB video shouldn't fail on a slow moment.
+  await request("PUT", key, { body: new Uint8Array(data), headers }, data.length > 1024 * 1024 ? 60_000 : 10_000);
+}
+export const putWebp = (key: string, webp: Buffer, cacheControl: string) =>
+  putFile(key, webp, "image/webp", cacheControl);
+
+const HOUR_MS = 60 * 60_000;
+/**
+ * A link to open one file directly, for 2 to 3 hours. It's the same for everyone who asks within the hour, so browsers
+ * can use the copy they already have.
+ */
+export async function signedUrl(key: string): Promise<string> {
+  if (!r2) throw new Error("R2 isn't set up");
+  const hour = new Date(Math.floor(Date.now() / HOUR_MS) * HOUR_MS);
+  const datetime = hour.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const url = `${r2.bucket}/${key}?X-Amz-Expires=${3 * 3600}`;
+  return (await r2.client.sign(url, { aws: { signQuery: true, datetime } })).url;
 }
 
 /** The file, or null if there is none. */

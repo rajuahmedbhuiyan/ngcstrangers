@@ -398,8 +398,14 @@
 .intro {
   animation: rise 600ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
-.visited .intro {
+.visited .intro,
+.opened .intro {
   animation: none;
+}
+
+/* Stories turned off in Customize: not even for the moment before the page has started. */
+.no-stories [data-stories] {
+  display: none;
 }
 
 /* Dark/light switches at once. With transitions on, nested text would fade one level after another. */

@@ -21,6 +21,8 @@ interface Props {
   onReact?: (id: string, emoji: string) => void;
   onReply?: (msg: ChatMessage) => void;
   onJumpTo?: (id: string) => void;
+  /** Tapping the quote of a story opens it. */
+  onOpenStory?: (id: string) => void;
   /** What to call the other person in quotes (default "Stranger"). */
   theirName?: string;
   /** First bubble of a run from the same sender (rounder top corner on their side). */
@@ -64,6 +66,7 @@ export function MessageRow({
   onReact,
   onReply,
   onJumpTo,
+  onOpenStory,
   theirName,
   groupFirst = true,
   animate = false,
@@ -73,6 +76,12 @@ export function MessageRow({
   const failed = msg.status === "failed";
   const hasReactions = Object.values(msg.reactions ?? {}).some(Boolean);
   const canAct = interactive && !msg.status?.match(/sending|failed/);
+
+  const who = msg.replyTo && ((msg.replyTo.from === "stranger" && theirName) || whoLabel(msg.replyTo.from));
+  const story = msg.replyTo?.story && {
+    ...msg.replyTo.story,
+    whose: msg.replyTo.from === "me" ? "📸 Your story" : `📸 ${who}'s story`,
+  };
 
   // Swipe right to reply (touch devices).
   const [dx, setDx] = useState(0);
@@ -176,14 +185,22 @@ export function MessageRow({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                if (msg.replyTo?.id) onJumpTo?.(msg.replyTo.id);
+                if (story) onOpenStory?.(story.id);
+                else if (msg.replyTo?.id) onJumpTo?.(msg.replyTo.id);
               }}
-              className={`${msg.image ? "mx-auto mt-1.5 mb-1.5 w-[calc(100%-0.75rem)]" : "mt-0.5 mb-1.5 w-full"} block min-w-24 rounded-xl border-l-[3px] px-3 py-1.5 text-left text-[13px] transition-opacity hover:opacity-90 ${
+              aria-label={story ? `Open ${story.whose}` : undefined}
+              className={`${msg.image ? "mx-auto mt-1.5 mb-1.5 w-[calc(100%-0.75rem)]" : "mt-0.5 mb-1.5 w-full"} flex min-w-24 items-center gap-2.5 rounded-xl border-l-[3px] px-3 py-1.5 text-left text-[13px] transition-opacity hover:opacity-90 ${
                 mine ? "border-white/70 bg-white/15" : "border-violet-400 bg-fg/5"
               }`}
             >
-              <span className="block text-xs font-semibold opacity-90">{(msg.replyTo.from === "stranger" && theirName) || whoLabel(msg.replyTo.from)}</span>
-              <span className="line-clamp-2 opacity-85">{msg.replyTo.text}</span>
+              {story?.thumb && (
+                // eslint-disable-next-line @next/next/no-img-element -- already tiny, straight from storage
+                <img src={story.thumb} alt="" className="h-12 w-9 shrink-0 rounded-md object-cover" />
+              )}
+              <span className="min-w-0">
+                <span className="block text-xs font-semibold opacity-90">{story ? story.whose : who}</span>
+                <span className="line-clamp-2 opacity-85">{story ? "Tap to open" : msg.replyTo.text}</span>
+              </span>
             </button>
           )}
           {msg.image ? (

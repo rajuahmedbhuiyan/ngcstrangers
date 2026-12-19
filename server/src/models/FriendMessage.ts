@@ -7,10 +7,10 @@ const friendMessageSchema = new Schema({
   at: { type: Date, required: true, default: () => new Date() },
   /** Only on messages carried over from the stranger chat they met in: its id there. */
   sourceId: { type: String },
-  // The quoted message: `messageId` for replies written here, `sourceId` for carried-over ones.
+  // The quoted message: `messageId` for replies written here, `sourceId` for carried-over ones. Or the story it answers.
   replyTo: {
     type: new Schema(
-      { messageId: Schema.Types.ObjectId, sourceId: String, sender: String, text: String },
+      { messageId: Schema.Types.ObjectId, sourceId: String, storyId: String, sender: String, text: String },
       { _id: false },
     ),
     default: undefined,

@@ -15,7 +15,11 @@ const REASONS = [
 export function ReportSheet({
   onClose,
   onSubmit,
+  title = "Report stranger",
+  note = "This ends the chat and you won't be matched with them again. Recent messages are included so we can review.",
 }: {
+  title?: string;
+  note?: string;
   onClose: () => void;
   onSubmit: (reason: string, details: string) => Promise<string | null>;
 }) {
@@ -32,14 +36,11 @@ export function ReportSheet({
   };
 
   return (
-    <Sheet onClose={onClose} label="Report stranger">
+    <Sheet onClose={onClose} label={title}>
       {(close) => (
         <>
-          <h2 className="text-lg font-semibold">Report stranger</h2>
-          <p className="mt-1 text-sm text-muted">
-            This ends the chat and you won&apos;t be matched with them again. Recent messages are included so we can
-            review.
-          </p>
+          <h2 className="text-lg font-semibold">{title}</h2>
+          <p className="mt-1 text-sm text-muted">{note}</p>
           <div className="mt-4 flex flex-col gap-1.5">
             {REASONS.map((r) => (
               <label

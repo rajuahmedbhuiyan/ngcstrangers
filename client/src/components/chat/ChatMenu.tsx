@@ -1,27 +1,17 @@
 "use client";
 
+import { AppSwitches } from "@/components/AppSwitches";
 import { UnreadBadge } from "@/components/friends/UnreadBadge";
 import { MenuPopover, menuRow as row } from "@/components/MenuPopover";
+import { ProfileRow } from "@/components/ProfileRow";
 import { useCloseSheet } from "@/components/Sheet";
-import { Toggle } from "@/components/Toggle";
-import { requestAlerts } from "@/lib/notify";
-import { setPref, usePrefs } from "@/lib/prefs";
-import { genderLabel, useProfile } from "@/lib/profile";
-import { getSocket } from "@/lib/socket";
-import { playSound, unlockAudio } from "@/lib/sound";
 import {
   BanIcon,
-  BellIcon,
   BookmarkIcon,
   ExitIcon,
   FlagIcon,
-  MoonIcon,
-  MuteIcon,
   PeopleIcon,
-  PersonIcon,
   PersonPlusIcon,
-  ShieldIcon,
-  SpeakerIcon,
 } from "./Icons";
 
 export interface ChatMenuProps {
@@ -53,30 +43,11 @@ export interface ChatMenuProps {
 const Divider = () => <div className="mx-3 my-1 h-px bg-line-strong" />;
 
 function MenuList(p: ChatMenuProps) {
-  const prefs = usePrefs();
-  const profile = useProfile();
-  const profileText = [
-    !profile.visible && "Hidden",
-    profile.name,
-    genderLabel(profile.gender),
-  ]
-    .filter(Boolean)
-    .join(" · ");
   const close = useCloseSheet();
   /** Close with animation, then act. */
   const act = (fn: () => void) => () => {
     close();
     setTimeout(fn, 160);
-  };
-
-  const toggleAlerts = async () => {
-    if (prefs.alerts) return setPref("alerts", false);
-    if (await requestAlerts()) {
-      setPref("alerts", true);
-      p.onNotice("You'll get an alert for new messages while this tab is in the background.");
-    } else {
-      p.onNotice("Notifications are blocked. Allow them in your browser's site settings.");
-    }
   };
 
   const chatActions = [
@@ -136,64 +107,8 @@ function MenuList(p: ChatMenuProps) {
       {chatActions}
       <Divider />
 
-      <button type="button" className={row} onClick={act(p.onProfile)}>
-        {profile.photo ? (
-          // eslint-disable-next-line @next/next/no-img-element -- already small, straight from storage
-          <img src={profile.photo} alt="" className="size-5 rounded-full object-cover" />
-        ) : (
-          <PersonIcon className="size-5 text-muted" />
-        )}
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="whitespace-nowrap">Your profile</span>
-          <span className="truncate text-[13px] font-normal text-muted">{profileText || "Photo, name & gender"}</span>
-        </span>
-      </button>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={prefs.sound}
-        className={row}
-        onClick={() => {
-          const on = !prefs.sound;
-          setPref("sound", on);
-          // Turning it on is the tap browsers need before a page may play sound. The chime confirms it works.
-          if (on) void unlockAudio().then((ok) => ok && playSound("message"));
-        }}
-      >
-        {prefs.sound ? <SpeakerIcon className="size-5 text-muted" /> : <MuteIcon className="size-5 text-muted" />}
-        <span className="flex-1">Sound</span>
-        <Toggle on={prefs.sound} />
-      </button>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={prefs.theme === "dark"}
-        className={row}
-        onClick={() => setPref("theme", prefs.theme === "dark" ? "light" : "dark")}
-      >
-        <MoonIcon className="size-5 text-muted" />
-        <span className="flex-1">Dark mode</span>
-        <Toggle on={prefs.theme === "dark"} />
-      </button>
-      <button type="button" role="switch" aria-checked={prefs.alerts} className={row} onClick={toggleAlerts}>
-        <BellIcon className="size-5 text-muted" />
-        <span className="flex-1">Message alerts</span>
-        <Toggle on={prefs.alerts} />
-      </button>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={prefs.filterOff}
-        className={row}
-        onClick={() => {
-          setPref("filterOff", !prefs.filterOff);
-          getSocket().emit("filter_off", !prefs.filterOff);
-        }}
-      >
-        <ShieldIcon className="size-5 text-muted" />
-        <span className="flex-1">Allow sensitive words</span>
-        <Toggle on={prefs.filterOff} />
-      </button>
+      <ProfileRow onSelect={p.onProfile} />
+      <AppSwitches onNotice={p.onNotice} />
     </div>
   );
 }

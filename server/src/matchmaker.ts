@@ -521,7 +521,7 @@ export class Matchmaker {
     }
   }
 
-  private isBlocked(a: string, b: string) {
+  isBlocked(a: string, b: string) {
     return this.blocks.get(a)?.has(b) ?? false;
   }
 

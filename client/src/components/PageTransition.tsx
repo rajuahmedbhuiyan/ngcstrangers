@@ -1,6 +1,9 @@
 "use client";
 
-import { useLayoutEffect, ViewTransition } from "react";
+import { useLayoutEffect, useRef, ViewTransition } from "react";
+
+/** The page the visit began on. */
+let firstPage: object | null = null;
 
 const byDirection = {
   "nav-forward": "nav-forward",
@@ -17,7 +20,13 @@ const byDirection = {
  */
 export function PageTransition({ children }: { children: React.ReactNode }) {
   // From the first page change on, pages show up right away instead of replaying their opening animation.
-  useLayoutEffect(() => () => document.documentElement.classList.add("visited"), []);
+  // Compares pages, and doesn't just wait for one to go: in development React puts every page on twice, and then the first
+  // one would already count as a page change and blink.
+  const page = useRef({});
+  useLayoutEffect(() => {
+    firstPage ??= page.current;
+    if (firstPage !== page.current) document.documentElement.classList.add("visited");
+  }, []);
 
   return (
     <ViewTransition enter={byDirection} exit={byDirection} default="none">

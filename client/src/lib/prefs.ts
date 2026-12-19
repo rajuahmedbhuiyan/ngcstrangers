@@ -8,6 +8,10 @@ export interface Prefs {
   alerts: boolean;
   /** Let abusive words through (only works when the other person allows them too). */
   filterOff: boolean;
+  /** The row of stories on the home page. */
+  stories: boolean;
+  /** Strangers in that row, not only friends. */
+  strangerStories: boolean;
 }
 
 const KEYS: Record<keyof Prefs, string> = {
@@ -15,8 +19,17 @@ const KEYS: Record<keyof Prefs, string> = {
   theme: "ngc_theme",
   alerts: "ngc_alerts",
   filterOff: "ngc_filter_off",
+  stories: "ngc_stories",
+  strangerStories: "ngc_stranger_stories",
 };
-const SERVER_PREFS: Prefs = { sound: false, theme: "dark", alerts: false, filterOff: false };
+const SERVER_PREFS: Prefs = {
+  sound: false,
+  theme: "dark",
+  alerts: false,
+  filterOff: false,
+  stories: true,
+  strangerStories: true,
+};
 const listeners = new Set<() => void>();
 let cache: Prefs | null = null;
 
@@ -28,6 +41,8 @@ export function getPrefs(): Prefs {
     theme: localStorage.getItem(KEYS.theme) === "light" ? "light" : "dark",
     alerts: localStorage.getItem(KEYS.alerts) === "on" && canNotify,
     filterOff: localStorage.getItem(KEYS.filterOff) === "on",
+    stories: localStorage.getItem(KEYS.stories) !== "off",
+    strangerStories: localStorage.getItem(KEYS.strangerStories) !== "off",
   };
   return cache;
 }
@@ -36,6 +51,7 @@ export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]) {
   const stored = typeof value === "boolean" ? (value ? "on" : "off") : String(value);
   localStorage.setItem(KEYS[key], stored);
   cache = { ...getPrefs(), [key]: value };
+  if (key === "stories") document.documentElement.classList.toggle("no-stories", !value);
   if (key === "theme") {
     const root = document.documentElement;
     root.classList.add("theme-switch");

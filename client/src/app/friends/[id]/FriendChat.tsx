@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { use, useCallback, useEffect, useRef, useState } from "react";
+import { use, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActionsBackdrop } from "@/components/chat/ActionsBackdrop";
 import { BackIcon, DotsIcon, HomeIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
 import { Composer } from "@/components/chat/Composer";
@@ -11,6 +11,7 @@ import { PhotoViewer } from "@/components/chat/Photo";
 import { FriendAvatar } from "@/components/friends/Avatar";
 import { MenuAction, MenuPopover } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
+import { StoryViewer } from "@/components/stories/StoryViewer";
 import { failText, type ChatMessage, type Quote } from "@/lib/chat";
 import {
   defaultFriendName,
@@ -28,6 +29,7 @@ import { ImageLoaderContext, rememberImage, renameImage, shrinkImage } from "@/l
 import { placeBar, type BarPlace } from "@/lib/reactionBar";
 import { getSocket, useConnected } from "@/lib/socket";
 import { keepAudioUnlocked, playSound } from "@/lib/sound";
+import { getStory, type StoryPerson } from "@/lib/stories";
 import { useFollowViewport } from "@/lib/useFollowViewport";
 import { useStickToBottom } from "@/lib/useStickToBottom";
 
@@ -300,6 +302,44 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   /** Shown right away; the server's answer follows. The same emoji again removes it. */
   const [photo, setPhoto] = useState<ChatMessage | null>(null);
 
+  // ---------- the story a message answers ----------
+
+  const [story, setStory] = useState<StoryPerson | null>(null);
+  const [storyNote, setStoryNote] = useState<{ text: string; wait?: boolean } | null>(null);
+  /** The one tapped last: an answer for an earlier one comes too late. */
+  const wanted = useRef<string | null>(null);
+  // The page stays alive in the background: don't come back to an open story.
+  useLayoutEffect(
+    () => () => {
+      wanted.current = null;
+      setStory(null);
+      setStoryNote(null);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!storyNote || storyNote.wait) return;
+    const t = setTimeout(() => setStoryNote(null), 3000);
+    return () => clearTimeout(t);
+  }, [storyNote]);
+  const openStory = async (storyId: string) => {
+    if (wanted.current === storyId) return;
+    wanted.current = storyId;
+    setStoryNote({ text: "Opening story…", wait: true });
+    let note: string | null = null;
+    let found: StoryPerson | null = null;
+    try {
+      found = await getStory(storyId);
+      if (!found) note = "This story isn't up anymore.";
+    } catch {
+      note = "Couldn't open the story. Check your connection.";
+    }
+    if (wanted.current !== storyId) return;
+    wanted.current = null;
+    setStoryNote(note ? { text: note } : null);
+    setStory(found);
+  };
+
   /** Shrinks the photo here (under 200 KB), then it's stored with this chat. */
   const sendPhoto = async (file: File) => {
     if (!live || !getSocket().connected) return;
@@ -509,6 +549,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
                       animate={!!m.fresh}
                       highlighted={highlightId === m.id}
                       onJumpTo={jumpTo}
+                      onOpenStory={(storyId) => void openStory(storyId)}
                       theirName={name}
                       onOpenPhoto={setPhoto}
                     />
@@ -549,6 +590,22 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
           onReact={live && photo.status !== "sending" && photo.status !== "failed" ? react : undefined}
           onReply={live && photo.status !== "sending" && photo.status !== "failed" ? startReply : undefined}
         />
+      )}
+
+      {story && <StoryViewer people={[story]} start={0} startOf={() => 0} onClose={() => setStory(null)} />}
+
+      {storyNote && (
+        <div className="relative">
+          <p
+            role="status"
+            // Opening is usually so fast that there's nothing to say: that one waits a moment before it shows.
+            className={`absolute bottom-2 left-1/2 z-20 w-max max-w-[90%] -translate-x-1/2 rounded-full border border-line-strong bg-surface px-4 py-2.5 text-sm font-medium shadow-lg ${
+              storyNote.wait ? "[animation:fade-in_200ms_400ms_both]" : "[animation:fade-in_200ms]"
+            }`}
+          >
+            {storyNote.text}
+          </p>
+        </div>
       )}
 
       <Composer

@@ -7,6 +7,7 @@ import { HomeActions } from "@/components/HomeActions";
 import { Logo } from "@/components/Logo";
 import { OnlineBadge } from "@/components/OnlineBadge";
 import { PageTransition } from "@/components/PageTransition";
+import { StoryTray } from "@/components/stories/StoryTray";
 import { SITE_URL } from "@/lib/config";
 import { FORWARD } from "@/lib/nav";
 
@@ -62,6 +63,7 @@ export default function Home() {
         </header>
 
         <main className="relative mx-auto w-full max-w-5xl flex-1 px-5 pb-14">
+          <StoryTray />
           <section className="grid items-center gap-12 pt-8 pb-16 sm:pt-12 lg:grid-cols-[1.1fr_1fr] lg:gap-10 lg:pb-20">
             <div className="flex flex-col items-center text-center lg:items-start lg:text-left">
               <div {...rise(0)}>

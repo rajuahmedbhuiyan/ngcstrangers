@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { REACTIONS, type ChatMessage } from "@/lib/chat";
 import { useChatImage } from "@/lib/image";
+import { useScrollLock } from "@/lib/useScrollLock";
 import { CloseIcon, ReplyIcon } from "./Icons";
 
 /** Room a photo takes in a bubble, worked out from its size so nothing jumps when it loads. */
@@ -94,6 +95,7 @@ export function PhotoViewer({
   onReact?: (id: string, emoji: string) => void;
   onReply?: (msg: ChatMessage) => void;
 }) {
+  useScrollLock();
   const url = useChatImage(msg.id);
   const [dy, setDy] = useState(0);
   const [dragging, setDragging] = useState(false);

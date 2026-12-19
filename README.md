@@ -43,6 +43,23 @@ To test, open two browser windows (one normal, one private/incognito) and press 
 - **Friends:** send a friend request from the ⋮ menu anytime, or use the "Stay in touch" card suggested after both people
   send 10 messages (`FRIEND_MIN_MESSAGES`). If both say yes they become friends, and their chat so far (and the rest of it)
   is kept in the friend chat at `/friends/:id`, which also has replies, reactions, online status, typing and Seen.
+- **Stories** (top of the home page): a photo or a video for friends, everyone or only yourself, gone after 24 hours. Friends'
+  stories come first, then strangers' in a random order that's new on every visit, 15 people at a time as the row or the
+  viewer is scrolled. Only the tiles near the screen are in the page (`StoryTray.tsx`). Anyone can hide a person's stories or report one (3 reports hide it from everyone).
+  Anyone who can see a story can react: people watching it at that moment see the emoji fly by, and its owner gets the
+  counts (not who). The owner also sees how many people opened it: each counts once, and who they were isn't kept. Only friends can write back; that becomes a message in the friend chat.
+  Tapping that message's quote opens the story again while it's up. "Add friend" is in a stranger's story's ⋮ menu: the
+  request waits in the other person's friends list (at most 30 a day, kept 30 days).
+  With a mouse, the row moves by wheel, by dragging or with the arrows (`client/src/lib/useMouseScroll.ts`).
+  The browser shrinks videos before sending (`client/src/lib/video.ts`: the part chosen in the preview, up to a minute, at most 720p); the server refuses
+  anything over 10 MB or a minute. Files are in R2 and watched through links that expire. They need the `R2_` variables;
+  `STORIES_MAX_GB` (default 5) is how much all stories together may take.
+- **Friend ID:** six letters and digits, unique, made the first time it's shown (`friendcodes`). Typing someone's ID sends
+  them a friend request. It isn't secret and says nothing about the browser id behind it.
+- **Home ⋮ menu:** profile, friend requests (when there are any), friend ID, saved chats and Customize (stories on home,
+  strangers' stories, sound, dark mode, alerts, sensitive words). These choices stay in the browser.
+  "Report to developer" (10 to 2000 characters) is stored in `developerreports`, with an email or WhatsApp
+  number if they want an answer. With `RESEND_API_KEY` and `DEVELOPER_EMAIL` set on the server, each one is also emailed.
 - **Backup code:** your anonymous browser id shown as a code. Using it in another browser restores friends,
   saved chats and blocks.
 

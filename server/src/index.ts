@@ -7,18 +7,21 @@ import mongoose from "mongoose";
 import { Server, type Socket } from "socket.io";
 import { Block } from "./models/Block.js";
 import { Chat } from "./models/Chat.js";
+import { DEV_REPORT_MAX, DEV_REPORT_MIN, DeveloperReport, isContact } from "./models/DeveloperReport.js";
 import { Friendship } from "./models/Friendship.js";
 import { LiveRoom } from "./models/LiveRoom.js";
 import { REPORT_REASONS, Report } from "./models/Report.js";
 import { Journal } from "./archive/journal.js";
 import { closeInterrupted, writeEntries } from "./archive/store.js";
 import { CLIENT_ID_RE, ownerFrom, rateLimiter } from "./auth.js";
+import { emailDeveloper } from "./emailDeveloper.js";
 import { createFriends } from "./friends.js";
 import { keepAwake } from "./keepAwake.js";
 import { isAbusive } from "./moderation/filter.js";
 import { abusiveBlock, trackFilterSetting } from "./moderation/optOut.js";
 import { trackPhotos } from "./photos.js";
 import { trackProfile } from "./profile.js";
+import { createStories } from "./stories.js";
 import { PHOTO_TEXT, readImage } from "./images.js";
 import { Matchmaker, type StoredRoom } from "./matchmaker.js";
 
@@ -40,6 +43,8 @@ const JOURNAL_DIR = process.env.JOURNAL_DIR ?? fileURLToPath(new URL("../data/jo
 const startedAt = new Date();
 
 const MAX_MESSAGE_LENGTH = 1000;
+/** "Report to developer": as many as one person can send in a day. */
+const DEV_REPORTS_A_DAY = 10;
 
 const app = express();
 app.use(cors({ origin: CLIENT_ORIGINS }));
@@ -47,13 +52,36 @@ app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: CLIENT_ORIGINS } });
-const friends = createFriends(io);
+const friends = createFriends(io, (a, b) => matchmaker.isBlocked(a, b));
 const matchmaker = new Matchmaker(io, friends, (entry) => journal?.add(entry));
 /** Saves every chat to the database in the background. Opened once the port is ours, so no other server shares its files. */
 let journal: Journal | null = null;
 let journalOpened = () => {};
 const journalReady = new Promise<void>((resolve) => (journalOpened = resolve));
 app.use("/api/friends", friends.router);
+const stories = createStories(io, (a, b) => matchmaker.isBlocked(a, b), friends.ask);
+app.use("/api/stories", stories.router);
+
+// ---------- REST: messages to the developer ----------
+
+const allowDevReport = rateLimiter(60, 10 * 60_000); // from everyone together
+app.post("/api/developer-reports", async (req, res) => {
+  const owner = ownerFrom(req);
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  const contact = typeof body.contact === "string" ? body.contact.trim() : "";
+  if (!owner || message.length < DEV_REPORT_MIN || message.length > DEV_REPORT_MAX) {
+    return void res.status(400).json({ error: "bad_message" });
+  }
+  if (contact && !isContact(contact)) return void res.status(400).json({ error: "bad_contact" });
+  const at = { $gt: new Date(Date.now() - 24 * 60 * 60_000) };
+  if ((await DeveloperReport.countDocuments({ owner, at })) >= DEV_REPORTS_A_DAY || !allowDevReport()) {
+    return void res.status(429).json({ error: "too_many" });
+  }
+  await DeveloperReport.create({ owner, message, contact: contact || undefined });
+  void emailDeveloper(message, contact);
+  res.status(201).json({ ok: true });
+});
 
 // ---------- REST: saved chats ----------
 
@@ -170,9 +198,13 @@ io.on("connection", (socket) => {
   let sentInWindow = 0;
 
   friends.attach(socket);
+  stories.attach(socket);
   trackFilterSetting(socket);
   trackPhotos(socket);
-  trackProfile(socket, (profile) => matchmaker.updateProfile(socket.id, profile));
+  trackProfile(socket, (profile) => {
+    matchmaker.updateProfile(socket.id, profile);
+    stories.profileChanged(socket.data.clientId, profile).catch((err) => console.error("story profile failed", err));
+  });
 
   socket.on("find", () => void matchmaker.find(socket));
   socket.on("friend_respond", (yes: unknown) => void matchmaker.friendRespond(socket.id, yes === true));
@@ -369,6 +401,7 @@ mongoose
     const blocks = await Block.find({}, { blockerId: 1, blockedId: 1 }).lean();
     for (const b of blocks) matchmaker.addBlock(b.blockerId, b.blockedId);
     if (blocks.length) console.log(`Loaded ${blocks.length} blocks`);
+    stories.sweepNow();
     await journalReady;
     await journal?.recovered;
     await closeInterrupted(startedAt);

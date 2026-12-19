@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobile } from "@/lib/useMediaQuery";
+import { useScrollLock } from "@/lib/useScrollLock";
 
 const EXIT_MS = 220;
 const DRAG_CLOSE_PX = 110;
@@ -20,7 +21,7 @@ function WithClose({ render }: { render: (close: () => void) => React.ReactNode 
 
 /**
  * Bottom sheet on mobile (drag down to dismiss), centered dialog on larger screens.
- * Closes on outside tap and Esc, always with an exit animation.
+ * Closes on outside tap and Esc, always with an exit animation. The page behind it can't scroll.
  */
 export function Sheet({
   onClose,
@@ -32,6 +33,7 @@ export function Sheet({
   children: React.ReactNode | ((close: () => void) => React.ReactNode);
   label: string;
 }) {
+  useScrollLock();
   const isMobile = useIsMobile();
   const [closing, setClosing] = useState(false);
   const [dragY, setDragY] = useState(0);
@@ -138,7 +140,7 @@ export function Sheet({
     <CloseProvider value={close}>
       <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4">
         <div
-          className="absolute inset-0 bg-black/55 backdrop-blur-[2px] [animation:fade-in_200ms_ease-out]"
+          className="absolute inset-0 touch-none bg-black/55 backdrop-blur-[2px] [animation:fade-in_200ms_ease-out]"
           style={{ opacity: backdropOpacity, transition: dragging ? "none" : `opacity ${EXIT_MS}ms ease` }}
           onClick={close}
         />

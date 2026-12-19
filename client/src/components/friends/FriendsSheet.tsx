@@ -1,12 +1,22 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { CloseIcon, PeopleIcon } from "@/components/chat/Icons";
+import { useState } from "react";
+import { CloseIcon, NextIcon, PeopleIcon, PersonPlusIcon } from "@/components/chat/Icons";
 import { Sheet } from "@/components/Sheet";
-import { defaultFriendName, useFriendNames, useFriends } from "@/lib/friends";
+import {
+  type FriendRequest,
+  answerRequest,
+  defaultFriendName,
+  nameFriendIfUnnamed,
+  useFriendNames,
+  useFriends,
+} from "@/lib/friends";
 import { navOptions } from "@/lib/nav";
+import { genderLabel } from "@/lib/profile";
 import { FriendAvatar } from "./Avatar";
 import { BackupCode } from "./BackupCode";
+import { FriendId } from "./FriendId";
 import { UnreadBadge } from "./UnreadBadge";
 
 /** Stand-in row while friends load, laid out like a real one. */
@@ -30,6 +40,59 @@ function FriendSkeleton() {
   );
 }
 
+/** Someone who tapped "Add friend" on my story, or used my friend ID. */
+function RequestRow({ request: r, onDone }: { request: FriendRequest; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const name = r.name || "A stranger";
+  const answer = async (a: "accept" | "decline") => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const { friendId } = await answerRequest(r.id, a);
+      if (friendId && r.name) nameFriendIfUnnamed(friendId, r.name);
+      onDone();
+    } catch {
+      setFailed(true);
+      setBusy(false);
+    }
+  };
+  return (
+    <li className="flex items-center gap-3 py-2">
+      {r.photo ? (
+        // eslint-disable-next-line @next/next/no-img-element -- already small, straight from storage
+        <img src={r.photo} alt="" className="size-10 shrink-0 rounded-full object-cover" />
+      ) : (
+        <FriendAvatar id={r.id} name={name} />
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-semibold">{name}</span>
+        <span className={`block truncate text-sm ${failed ? "text-danger-fg" : "text-muted"}`}>
+          {failed ? "Didn't work. Try again." : [genderLabel(r.gender), r.via === "code" ? "By your ID" : "From story"].filter(Boolean).join(" · ")}
+        </span>
+      </span>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void answer("decline")}
+        aria-label={`Decline ${name}`}
+        className="flex size-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-fg-2 transition hover:bg-surface-3 active:scale-95 disabled:opacity-50"
+      >
+        <CloseIcon />
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void answer("accept")}
+        aria-label={`Accept ${name}`}
+        className="h-10 shrink-0 rounded-full bg-violet-600 px-4 text-sm font-semibold text-white transition hover:bg-violet-500 active:scale-95 disabled:opacity-50"
+      >
+        Accept
+      </button>
+    </li>
+  );
+}
+
 export function FriendsSheet({
   onClose,
   onNavigate,
@@ -39,7 +102,7 @@ export function FriendsSheet({
   onNavigate?: (href: string) => void;
 }) {
   const router = useRouter();
-  const { friends, error } = useFriends();
+  const { friends, requests, error, refresh } = useFriends();
   const names = useFriendNames();
 
   return (
@@ -66,6 +129,22 @@ export function FriendsSheet({
             </button>
           </div>
 
+          {requests.length > 0 && (
+            <section
+              aria-label="Friend requests"
+              className="mt-4 rounded-2xl border border-violet-400/30 bg-violet-500/10 px-3 py-1.5"
+            >
+              <h3 className="pt-1 text-sm font-semibold text-accent-fg">
+                {requests.length === 1 ? "Wants to be your friend" : `${requests.length} people want to be your friend`}
+              </h3>
+              <ul>
+                {requests.map((r) => (
+                  <RequestRow key={r.id} request={r} onDone={refresh} />
+                ))}
+              </ul>
+            </section>
+          )}
+
           <div className="mt-4">
             {error && <p className="py-4 text-center text-danger-fg">Couldn&apos;t load your friends. Try again.</p>}
             {!error && !friends && <FriendSkeleton />}
@@ -75,7 +154,9 @@ export function FriendsSheet({
                   <PeopleIcon className="size-7" />
                 </span>
                 <p className="mt-3 text-lg font-semibold">No friends yet</p>
-                <p className="mt-1 text-[15px] text-muted">In a chat, tap ⋮ then “Send friend request”.</p>
+                <p className="mt-1 text-[15px] text-muted">
+                  Tap ⋮ in a chat or on a story to add someone, or use a friend ID.
+                </p>
               </div>
             )}
             {!!friends?.length && (
@@ -115,7 +196,23 @@ export function FriendsSheet({
             )}
           </div>
 
-          <div className="mt-4">
+          <details className="smooth-details group mt-4 rounded-3xl border border-line-strong">
+            <summary className="flex list-none items-center gap-3 rounded-3xl p-3.5 transition-colors hover:bg-fg/5 [&::-webkit-details-marker]:hidden">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-surface-2 text-accent-fg">
+                <PersonPlusIcon />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold">Add friend by ID</span>
+                <span className="block text-sm text-muted">Share yours, or type theirs</span>
+              </span>
+              <NextIcon className="size-4 text-muted transition-transform duration-200 group-open:rotate-90" />
+            </summary>
+            <div className="px-3.5 pt-1 pb-3.5">
+              <FriendId />
+            </div>
+          </details>
+
+          <div className="mt-3">
             <BackupCode />
           </div>
         </>

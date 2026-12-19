@@ -60,7 +60,10 @@ export const viewport: Viewport = {
 };
 
 // Applies the saved theme before first paint (no flash of the wrong theme).
-const themeScript = `try{if(localStorage.getItem("ngc_theme")==="light")document.documentElement.classList.add("light")}catch(e){}`;
+const themeScript = `try{if(localStorage.getItem("ngc_theme")==="light")document.documentElement.classList.add("light");if(localStorage.getItem("ngc_stories")==="off")document.documentElement.classList.add("no-stories")}catch(e){}`;
+
+// The home page's opening plays once. On a refresh it would only look like everything blinks away.
+const openedScript = `try{if(sessionStorage.getItem("ngc_opened"))document.documentElement.classList.add("opened");sessionStorage.setItem("ngc_opened","1")}catch(e){}`;
 
 // View transitions first take pictures of both pages, which is slow in mobile Safari and leaves the old page fading on top
 // of the new one. Without the browser feature React changes pages directly, as it does in browsers that don't have it.
@@ -75,6 +78,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <script dangerouslySetInnerHTML={{ __html: openedScript }} />
         <script dangerouslySetInnerHTML={{ __html: noTransitionsScript }} />
       </head>
       <body className="flex min-h-full flex-col font-sans">

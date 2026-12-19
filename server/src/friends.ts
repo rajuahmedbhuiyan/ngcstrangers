@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import express from "express";
 import mongoose from "mongoose";
 import type { Server, Socket } from "socket.io";
@@ -6,13 +6,26 @@ import { PHOTO_TEXT, asWebp, readImage, type Image } from "./images.js";
 import { isAbusive } from "./moderation/filter.js";
 import { abusiveBlock } from "./moderation/optOut.js";
 import { ownerFrom, rateLimiter } from "./auth.js";
+import { FriendCode } from "./models/FriendCode.js";
 import { FriendMessage } from "./models/FriendMessage.js";
+import { FriendRequest } from "./models/FriendRequest.js";
 import { Friendship } from "./models/Friendship.js";
+import { Story } from "./models/Story.js";
 import { QUOTE_MAX, REACTIONS } from "./matchmaker.js";
-import { getFile, putWebp, r2Ready, removeFiles } from "./r2.js";
+import type { Profile } from "./profile.js";
+import { getFile, putWebp, r2Ready, removeFiles, signedUrl } from "./r2.js";
 
 const MAX_DM_LENGTH = 1000;
 const HISTORY_LIMIT = 1000;
+/** What an answer to a story quotes. */
+const STORY_TEXT = "📸 Story";
+/** Friend requests one person can send in a day. */
+const ASKS_A_DAY = 30;
+/** Friend IDs: no letters or digits that look alike. */
+const CODE_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const CODE_LENGTH = 6;
+/** Friend IDs one person can try in a minute. */
+const TRIES_A_MINUTE = 10;
 const OFFLINE_DELAY_MS = 4000; // a reload shouldn't flash "offline"
 
 /** A message from a stranger chat, with people identified by client id. */
@@ -45,12 +58,23 @@ async function storeImage(image: Image): Promise<StoredImage> {
   }
 }
 
-const userRoom = (clientId: string) => `client:${clientId}`;
+/** Every open tab of one person. */
+export const userRoom = (clientId: string) => `client:${clientId}`;
+
+/** What someone shows strangers right now, from any of their open tabs. */
+export function profileOf(io: Server, clientId: string): Partial<Profile> {
+  for (const id of io.sockets.adapter.rooms.get(userRoom(clientId)) ?? []) {
+    const profile = io.sockets.sockets.get(id)?.data.profile as Profile | undefined;
+    if (profile) return profile;
+  }
+  return {};
+}
+
 const reactionsFor = (reactions: { by?: string | null; emoji?: string | null }[] | null | undefined, me: string) =>
   Object.fromEntries((reactions ?? []).map((r) => [r.by === me ? "me" : "friend", r.emoji]));
 const otherOf = (members: string[], me: string) => members.find((m) => m !== me) ?? me;
 
-export function createFriends(io: Server) {
+export function createFriends(io: Server, isBlocked: (a: string, b: string) => boolean) {
   const isOnline = (clientId: string) => (io.sockets.adapter.rooms.get(userRoom(clientId))?.size ?? 0) > 0;
 
   async function membership(friendId: unknown, me: string) {
@@ -101,6 +125,59 @@ export function createFriends(io: Server) {
     await Friendship.updateOne({ _id: friendId }, { $max: { [`reads.${clientId}`]: new Date() } });
   }
 
+  // ---------- friend IDs ----------
+
+  async function codeOf(owner: string): Promise<string> {
+    for (let i = 0; i < 5; i++) {
+      const code = Array.from({ length: CODE_LENGTH }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
+      try {
+        const doc = await FriendCode.findOneAndUpdate(
+          { owner },
+          { $setOnInsert: { owner, code } },
+          { upsert: true, returnDocument: "after" },
+        ).lean();
+        return doc!.code;
+      } catch (err) {
+        if ((err as { code?: number }).code !== 11000) throw err; // taken, or made in another tab just now: once more
+      }
+    }
+    throw new Error("no free friend ID found");
+  }
+
+  const tries = new Map<string, number>();
+  setInterval(() => tries.clear(), 60_000).unref();
+
+  // ---------- friend requests ----------
+
+  /** Both want it: they're friends now, and each gets the name the other shows, to start with. */
+  async function accept(a: string, b: string, names: Record<string, string | null | undefined> = {}) {
+    await FriendRequest.deleteMany({ $or: [{ from: a, to: b }, { from: b, to: a }] });
+    const friendId = await makeFriends(a, b, []);
+    for (const [to, about] of [[a, b], [b, a]]) {
+      const name = profileOf(io, about).name ?? names[about];
+      if (name) io.to(userRoom(to)).emit("friend_named", { friendId, name });
+    }
+    return friendId;
+  }
+
+  /** Asks someone to be friends. If they had already asked, that's a yes. Null: too many today. */
+  async function ask(from: string, to: string, via: "story" | "code"): Promise<{ friendId: string | null } | null> {
+    const already = await Friendship.findOne({ members: { $all: [from, to] } }, { _id: 1 }).lean();
+    if (already) return { friendId: String(already._id) };
+    const theirs = await FriendRequest.findOne({ from: to, to: from }).lean();
+    if (theirs) return { friendId: await accept(from, to, { [to]: theirs.name }) };
+    const today = await FriendRequest.countDocuments({ from, at: { $gt: new Date(Date.now() - 24 * 60 * 60_000) } });
+    if (today >= ASKS_A_DAY) return null;
+    const { name, gender, photo } = profileOf(io, from);
+    const { upsertedCount } = await FriendRequest.updateOne(
+      { from, to },
+      { $setOnInsert: { name, gender, photo, via, at: new Date() } },
+      { upsert: true },
+    );
+    if (upsertedCount) io.to(userRoom(to)).emit("friends_changed");
+    return { friendId: null };
+  }
+
   async function notifyPresence(clientId: string, online: boolean) {
     const friendships = await Friendship.find({ members: clientId }, { members: 1 }).lean();
     for (const f of friendships) {
@@ -138,6 +215,65 @@ export function createFriends(io: Server) {
     res.json(list);
   });
 
+  /** My friend ID, to give to others. */
+  router.get("/code", async (req, res) => {
+    const me = ownerFrom(req);
+    if (!me) return void res.status(400).json({ error: "Missing client id" });
+    res.json({ code: await codeOf(me) });
+  });
+
+  /** Asks whoever has this friend ID to be friends. */
+  router.post("/add", async (req, res) => {
+    const me = ownerFrom(req);
+    const { code } = (req.body ?? {}) as Record<string, unknown>;
+    if (!me || typeof code !== "string") return void res.status(400).json({ error: "bad_code" });
+    const tried = (tries.get(me) ?? 0) + 1;
+    tries.set(me, tried);
+    if (tried > TRIES_A_MINUTE) return void res.status(429).json({ error: "slow_down" });
+    const clean = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
+    const them = clean.length === CODE_LENGTH ? await FriendCode.findOne({ code: clean }).lean() : null;
+    if (!them || isBlocked(me, them.owner)) return void res.status(404).json({ error: "not_found" });
+    if (them.owner === me) return void res.status(400).json({ error: "own_code" });
+    const answer = await ask(me, them.owner, "code");
+    if (!answer) return void res.status(429).json({ error: "too_many" });
+    res.json(answer);
+  });
+
+  /** Who wants to be my friend. */
+  router.get("/requests", async (req, res) => {
+    const me = ownerFrom(req);
+    if (!me) return void res.status(400).json({ error: "Missing client id" });
+    const docs = await FriendRequest.find({ to: me, declined: { $ne: true } }).sort({ at: -1 }).limit(50).lean();
+    res.json(
+      docs
+        .filter((r) => !isBlocked(me, r.from))
+        .map(({ _id, name, gender, photo, via, at }) => ({
+          id: String(_id),
+          name: name ?? null,
+          gender: gender ?? null,
+          photo: photo ?? null,
+          via: via ?? "story",
+          at,
+        })),
+    );
+  });
+
+  router.post("/requests/:id/:answer", async (req, res) => {
+    const me = ownerFrom(req);
+    const { id, answer } = req.params;
+    if (!me || !mongoose.isValidObjectId(id) || !["accept", "decline"].includes(answer)) {
+      return void res.status(400).json({ error: "Bad request" });
+    }
+    const request = await FriendRequest.findOne({ _id: id, to: me, declined: { $ne: true } }).lean();
+    if (!request || isBlocked(me, request.from)) return void res.status(404).json({ error: "Not found" });
+    if (answer === "accept") {
+      return void res.json({ friendId: await accept(me, request.from, { [request.from]: request.name }) });
+    }
+    await FriendRequest.updateOne({ _id: id }, { $set: { declined: true } });
+    io.to(userRoom(me)).emit("friends_changed");
+    res.json({ friendId: null });
+  });
+
   router.get("/:id", async (req, res) => {
     const me = ownerFrom(req);
     if (!me) return void res.status(400).json({ error: "Missing client id" });
@@ -148,6 +284,23 @@ export function createFriends(io: Server) {
       .sort({ at: -1, _id: -1 })
       .limit(HISTORY_LIMIT)
       .lean();
+    // Stories that were answered, for as long as they're up and this person may see them.
+    const storyIds = messages.flatMap((m) => m.replyTo?.storyId ?? []);
+    const upNow = storyIds.length
+      ? await Story.find(
+          {
+            _id: { $in: storyIds },
+            expiresAt: { $gt: new Date() },
+            $or: [{ owner: me }, { owner: other, audience: { $ne: "me" } }],
+          },
+          { thumbKey: 1 },
+        ).lean()
+      : [];
+    const thumbs = new Map(
+      await Promise.all(
+        upNow.map(async (s) => [String(s._id), s.thumbKey ? await signedUrl(s.thumbKey) : null] as const),
+      ),
+    );
     const bySource = new Map(messages.filter((m) => m.sourceId).map((m) => [m.sourceId, String(m._id)]));
     const who = (clientId?: string | null) => (clientId === me ? "me" : "friend");
     res.json({
@@ -165,6 +318,9 @@ export function createFriends(io: Server) {
               id: m.replyTo.messageId ? String(m.replyTo.messageId) : bySource.get(m.replyTo.sourceId),
               from: who(m.replyTo.sender),
               text: m.replyTo.text,
+              story: m.replyTo.storyId
+                ? { id: m.replyTo.storyId, thumb: thumbs.get(m.replyTo.storyId) ?? null }
+                : undefined,
             }
           : undefined,
         reactions: m.reactions?.length ? reactionsFor(m.reactions, me) : undefined,
@@ -243,14 +399,21 @@ export function createFriends(io: Server) {
     type Friendship = NonNullable<Awaited<ReturnType<typeof membership>>>;
 
     /** Stores a message (text, or a photo with PHOTO_TEXT) and shows it to both people. */
-    async function deliver(f: Friendship, text: string, tempId: string, replyToId: unknown, image?: StoredImage) {
+    async function deliver(
+      f: Friendship,
+      text: string,
+      tempId: string,
+      replyToId: unknown,
+      image?: StoredImage,
+      story?: { sender: string; storyId: string; thumb: string | null },
+    ) {
       const target =
         typeof replyToId === "string" && mongoose.isValidObjectId(replyToId)
           ? await FriendMessage.findOne({ _id: replyToId, friendshipId: f._id }, { "image.data": 0 }).lean()
           : null;
       const replyTo = target
         ? { messageId: target._id, sender: target.sender, text: target.text.slice(0, QUOTE_MAX) }
-        : undefined;
+        : story && { messageId: undefined, storyId: story.storyId, sender: story.sender, text: STORY_TEXT };
 
       const msg = await FriendMessage.create({ friendshipId: f._id, sender: me, text, replyTo, image });
       f.lastMessage = { sender: me, text: text.slice(0, 200), at: msg.at };
@@ -263,9 +426,10 @@ export function createFriends(io: Server) {
         text,
         at: msg.at,
         replyTo: replyTo && {
-          id: String(replyTo.messageId),
+          id: replyTo.messageId && String(replyTo.messageId),
           from: replyTo.sender === viewer ? "me" : "friend",
           text: replyTo.text,
+          story: story && { id: story.storyId, thumb: story.thumb },
         },
         image: image ? { w: image.w, h: image.h } : undefined,
       });
@@ -275,7 +439,7 @@ export function createFriends(io: Server) {
     }
 
     socket.on("dm_send", async (payload: unknown) => {
-      const { friendId, text: rawText, tempId: rawTempId, replyTo: replyToId } = (payload ?? {}) as Record<string, unknown>;
+      const { friendId, text: rawText, tempId: rawTempId, replyTo: replyToId, storyId } = (payload ?? {}) as Record<string, unknown>;
       const tempId = typeof rawTempId === "string" ? rawTempId.slice(0, 64) : "";
       const fail = (reason: string) => socket.emit("dm_failed", { friendId, tempId, reason });
       if (typeof rawText !== "string") return;
@@ -288,7 +452,17 @@ export function createFriends(io: Server) {
         const blocked = abusiveBlock(io, me, otherOf(f.members, me));
         if (blocked) return fail(blocked);
       }
-      await deliver(f, text, tempId, replyToId);
+      if (storyId === undefined) return void (await deliver(f, text, tempId, replyToId));
+      // An answer to this friend's story: an ordinary message that quotes it.
+      const owner = otherOf(f.members, me);
+      const up = { owner, audience: { $in: ["friends" as const, "everyone" as const] }, expiresAt: { $gt: new Date() } };
+      const s =
+        typeof storyId === "string" && mongoose.isValidObjectId(storyId)
+          ? await Story.findOne({ _id: storyId, ...up }, { thumbKey: 1 }).lean()
+          : null;
+      if (!s) return fail("story_gone");
+      const thumb = s.thumbKey ? await signedUrl(s.thumbKey) : null;
+      await deliver(f, text, tempId, null, undefined, { sender: owner, storyId: String(s._id), thumb });
     });
 
     const allowImage = rateLimiter(4, 10_000);
@@ -376,5 +550,5 @@ export function createFriends(io: Server) {
     });
   }
 
-  return { router, attach, makeFriends, keepMessages, markRead };
+  return { router, attach, ask, makeFriends, keepMessages, markRead };
 }
