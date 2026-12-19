@@ -24,6 +24,8 @@ const friendMessageSchema = new Schema({
     type: new Schema({ key: String, data: Buffer, type: String, w: Number, h: Number }, { _id: false }),
     default: undefined,
   },
+  /** Taken back by its sender: nothing that was in it is kept, and `text` is a placeholder. */
+  unsent: { type: Boolean },
   /** Someone reacted in the friend chat, so the stranger chat no longer decides the reactions. */
   reactedHere: { type: Boolean },
 });

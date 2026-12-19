@@ -25,7 +25,25 @@ export interface ChatMessage {
   failReason?: string;
   /** A photo message: its size, for laying it out before it loads. `text` is just a placeholder then. */
   image?: { w: number; h: number };
+  /** Taken back by who sent it. `text` says so. */
+  unsent?: boolean;
 }
+
+const UNSENT_TEXT = "This message was unsent";
+
+/** What's left of a message that was taken back: only its place in the chat. */
+export const asUnsent = <T extends ChatMessage>(m: T): T => ({
+  ...m,
+  unsent: true,
+  text: UNSENT_TEXT,
+  image: undefined,
+  replyTo: undefined,
+  reactions: undefined,
+});
+
+/** For every message in the chat once `id` is taken back: replies to it no longer show what it said. */
+export const afterUnsend = <T extends ChatMessage>(m: T, id: string): T =>
+  m.id === id ? asUnsent(m) : m.replyTo?.id === id ? { ...m, replyTo: { ...m.replyTo, text: UNSENT_TEXT } } : m;
 
 export const whoLabel = (from: From) => (from === "me" ? "You" : "Stranger");
 

@@ -16,6 +16,8 @@ const messageSchema = new Schema(
       type: new Schema({ me: String, stranger: String }, { _id: false }),
       default: undefined,
     },
+    /** Taken back before the chat was saved. */
+    unsent: Boolean,
   },
   { _id: false },
 );
@@ -32,6 +34,13 @@ const chatSchema = new Schema(
 );
 
 chatSchema.index({ ownerId: 1, roomId: 1 }, { unique: true });
+
+/** `roomId` of a saved friend chat: its friendship, so saving it again updates it too. It stays after they unfriend. */
+const FRIEND_ROOM = "friend:";
+export const friendRoom = (friendId: string) => `${FRIEND_ROOM}${friendId}`;
+/** Which friend a saved chat was with, or null for a stranger. */
+export const friendIdFrom = (roomId: string) =>
+  roomId.startsWith(FRIEND_ROOM) ? roomId.slice(FRIEND_ROOM.length) : null;
 
 export type ChatDoc = InferSchemaType<typeof chatSchema>;
 export const Chat = mongoose.model("Chat", chatSchema);

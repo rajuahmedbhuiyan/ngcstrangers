@@ -1,14 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { EyeOffIcon, GlobeIcon, StoryIcon } from "@/components/chat/Icons";
+import { EyeOffIcon, GlobeIcon, PeopleIcon, StoryIcon } from "@/components/chat/Icons";
 import { menuRow } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
 import { SwitchRow } from "@/components/SwitchRow";
 import { setPref, usePrefs } from "@/lib/prefs";
+import { getSocket } from "@/lib/socket";
 import { showStrangers, unhideEveryone, useStories } from "@/lib/stories";
 
-/** Which stories are on the home page. Kept in this browser. */
+/** Which stories are on the home page, and whether stranger chats show friends. Kept in this browser. */
 export function CustomizeSheet({ onClose }: { onClose: () => void }) {
   const prefs = usePrefs();
   const hidden = useStories()?.hidden ?? 0;
@@ -32,6 +33,16 @@ export function CustomizeSheet({ onClose }: { onClose: () => void }) {
             on={prefs.stories && prefs.strangerStories}
             disabled={!prefs.stories}
             onClick={() => showStrangers(!prefs.strangerStories)}
+          />
+          <SwitchRow
+            icon={PeopleIcon}
+            label="Show friends in stranger chat"
+            note="Tells you both when you're matched with a friend. Turn off and neither of you is told."
+            on={prefs.showFriends}
+            onClick={() => {
+              setPref("showFriends", !prefs.showFriends);
+              getSocket().emit("hide_friends", prefs.showFriends);
+            }}
           />
           {prefs.stories && hidden > 0 && (
             <button

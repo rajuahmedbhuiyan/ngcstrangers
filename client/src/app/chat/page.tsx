@@ -7,12 +7,13 @@ import { ActionsBackdrop } from "@/components/chat/ActionsBackdrop";
 import { ChatHeader } from "@/components/chat/ChatHeader";
 import { Composer } from "@/components/chat/Composer";
 import { BookmarkIcon, RefreshIcon } from "@/components/chat/Icons";
-import { AwayNotice, MessageRow, SystemNote } from "@/components/chat/MessageRow";
+import { AwayNotice, MessageRow, NotSent, SystemNote } from "@/components/chat/MessageRow";
 import { FriendPrompt, type FriendState } from "@/components/chat/FriendPrompt";
 import { SearchingArt } from "@/components/chat/SearchingArt";
 import { BlockSheet, ReportSheet } from "@/components/chat/SafetySheets";
 import { ProfileSheet } from "@/components/chat/ProfileSheet";
 import { PhotoViewer } from "@/components/chat/Photo";
+import { UnsendSheet } from "@/components/chat/UnsendSheet";
 import { FriendsSheet } from "@/components/friends/FriendsSheet";
 import { PageTransition } from "@/components/PageTransition";
 import { Sheet } from "@/components/Sheet";
@@ -21,10 +22,10 @@ import { notify } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
 import { genderLabel, type Profile } from "@/lib/profile";
 import { ImageLoaderContext, rememberImage, renameImage, shrinkImage, type Shrunk } from "@/lib/image";
-import { nameFriendIfUnnamed } from "@/lib/friends";
+import { nameFriendIfUnnamed, useFriendNames } from "@/lib/friends";
 import { placeBar, type BarPlace } from "@/lib/reactionBar";
 import { keepAudioUnlocked, playSound } from "@/lib/sound";
-import { failText, type ChatMessage, type Quote, type Reactions } from "@/lib/chat";
+import { afterUnsend, type ChatMessage, type Quote, type Reactions } from "@/lib/chat";
 import { getSocket, reconnectNow } from "@/lib/socket";
 import { useBackGuard } from "@/lib/useBackGuard";
 import { useFollowViewport } from "@/lib/useFollowViewport";
@@ -74,6 +75,8 @@ type Action =
   | { type: "local_send"; msg: ChatMessage }
   | { type: "message"; msg: Incoming }
   | { type: "failed"; tempId: string; reason: string }
+  | { type: "delete_failed"; tempId: string }
+  | { type: "unsent"; id: string }
   | { type: "reaction"; messageId: string; reactions: Reactions }
   | { type: "seen"; id: string }
   | { type: "typing"; value: boolean }
@@ -262,6 +265,18 @@ function reducer(state: State, action: Action): State {
           failReason: action.reason,
         })),
       };
+    case "unsent":
+      return {
+        ...state,
+        items: state.items.map((it) => (it.kind === "msg" ? { ...it, msg: afterUnsend(it.msg, action.id) } : it)),
+      };
+    case "delete_failed":
+      return {
+        ...state,
+        items: state.items.filter(
+          (it) => !(it.kind === "msg" && it.msg.id === action.tempId && it.msg.status === "failed"),
+        ),
+      };
     case "reaction":
       return {
         ...state,
@@ -284,12 +299,16 @@ function reducer(state: State, action: Action): State {
       return { ...state, reconnecting: action.value };
     case "friend_state": {
       const card = state.items.find((it) => it.kind === "friend");
-      const { me, them, friendId } = action.state;
+      const { friendId } = action.state;
+      const before = state.friend;
+      /** A request waiting for my answer, or for theirs. */
+      const asksMe = (s: FriendState | null) => s?.them === "requested" && s.me === "none";
+      const asksThem = (s: FriendState | null) => s?.me === "requested" && s.them === "none";
       // Something new to see (request sent / received / accepted): bring the card down to the latest messages.
       const news =
-        (them === "requested" && state.friend?.them !== them) ||
-        (me === "requested" && state.friend?.me !== me) ||
-        (!!friendId && !state.friend?.friendId);
+        (asksMe(action.state) && !asksMe(before)) ||
+        (asksThem(action.state) && !asksThem(before)) ||
+        (!!friendId && !before?.friendId);
       const items: Item[] =
         action.state.eligible && (!card || news)
           ? [...state.items.filter((it) => it !== card), { kind: "friend", id: "friend-card" }]
@@ -364,6 +383,10 @@ function ChatSession() {
 
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<Quote | null>(null);
+  /** The photo open full screen. */
+  const [photo, setPhoto] = useState<ChatMessage | null>(null);
+  /** My message that's about to be taken back, once they say yes. */
+  const [unsending, setUnsending] = useState<ChatMessage | null>(null);
   const [active, setActive] = useState<{ id: string; bar: BarPlace } | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [confirmSkip, setConfirmSkip] = useState(false);
@@ -576,6 +599,12 @@ function ChatSession() {
       if (reason === "rate_limited") flash("Whoa, slow down a little!");
     };
     const onReaction = (p: { messageId: string; reactions: Reactions }) => dispatch({ type: "reaction", ...p });
+    const onUnsent = ({ messageId }: { messageId: string }) => {
+      dispatch({ type: "unsent", id: messageId });
+      setActive((a) => (a?.id === messageId ? null : a));
+      setPhoto((p) => (p?.id === messageId ? null : p));
+      setReplyTo((r) => (r?.id === messageId ? null : r));
+    };
     const onSeen = (id: string) => dispatch({ type: "seen", id });
     const onTyping = (value: boolean) => {
       clearTimeout(strangerTypingTimer.current);
@@ -601,7 +630,8 @@ function ChatSession() {
     const onFriendState = (s: FriendState) => {
       dispatch({ type: "friend_state", state: s });
       if (s.friendId) {
-        if (getPrefs().sound) playSound("match");
+        // Not for people who were friends already: being matched has just made that sound.
+        if (s.eligible && getPrefs().sound) playSound("match");
         const name = partnerRef.current?.name;
         if (name) nameFriendIfUnnamed(s.friendId, name);
       } else if (s.them === "requested" && s.me === "none") {
@@ -625,6 +655,7 @@ function ChatSession() {
       message: onMessage,
       message_failed: onFailed,
       reaction: onReaction,
+      unsent: onUnsent,
       seen: onSeen,
       typing: onTyping,
       partner_away: onAway,
@@ -669,7 +700,11 @@ function ChatSession() {
   // Keep the newest message in view, unless the user scrolled up to read.
   const itemCount = items.length;
   const { atBottom, glide } = useStickToBottom(scrollRef, itemCount);
+  const countBefore = useRef(0);
   useEffect(() => {
+    const fewer = itemCount < countBefore.current;
+    countBefore.current = itemCount;
+    if (fewer) return; // one was deleted: stay where they're reading
     const last = itemsRef.current.at(-1);
     if (atBottom.current || (last?.kind === "msg" && last.msg.from === "me")) glide();
   }, [itemCount, status, atBottom, glide]);
@@ -820,8 +855,6 @@ function ChatSession() {
     setActive({ id, bar: placeBar(el, scrollRef.current) });
   };
 
-  const [photo, setPhoto] = useState<ChatMessage | null>(null);
-
   /** Shrinks the photo here (under 200 KB) and sends it. The server only passes it on. */
   const sendPhoto = async (file: File) => {
     if (!live) return;
@@ -858,6 +891,11 @@ function ChatSession() {
   const react = (id: string, emoji: string) => {
     getSocket().emit("react", { messageId: id, emoji });
     setActive(null);
+  };
+
+  const askUnsend = (msg: ChatMessage) => {
+    setActive(null);
+    setUnsending(msg);
   };
 
   const startReply = (msg: ChatMessage) => {
@@ -961,7 +999,7 @@ function ChatSession() {
   // ---- derived ----
   const seenIndex = seenUpTo ? items.findIndex((it) => it.kind === "msg" && it.msg.id === seenUpTo) : -1;
   const lastMineIndex = items.findLastIndex(
-    (it) => it.kind === "msg" && it.msg.from === "me" && it.msg.status !== "failed",
+    (it) => it.kind === "msg" && it.msg.from === "me" && it.msg.status !== "failed" && !it.msg.unsent,
   );
   const receiptFor = (i: number): string | null => {
     if (i !== lastMineIndex) return null;
@@ -976,9 +1014,12 @@ function ChatSession() {
   const canModerate =
     status === "chatting" || (status === "ended" && endReason !== "taken" && endReason !== "connection");
 
-  const who = whoOf(partner);
+  const friendNames = useFriendNames();
+  /** What I call them, when we're friends. */
+  const friendName = friend?.friendId ? friendNames[friend.friendId] : undefined;
+  const who = friendName || whoOf(partner);
   const gender = genderLabel(partner?.gender ?? null);
-  const chattingWith = `Chatting with ${partner?.name || "a stranger"}${gender ? ` · ${gender}` : ""}`;
+  const chattingWith = `Chatting with ${friendName || partner?.name || (friend?.friendId ? "a friend" : "a stranger")}${gender ? ` · ${gender}` : ""}`;
   // Once the chat has ended, the card below shows the connection state (its Reconnect button): not twice.
   const title =
     reconnecting && status !== "ended"
@@ -1007,8 +1048,9 @@ function ChatSession() {
   const reconnectBusy = reconnect === "busy" || reconnecting;
   const gradient = "bg-linear-to-r from-violet-600 to-fuchsia-600 text-white";
 
-  // Hidden once a request is pending or they're already friends.
-  const canAskFriend = status === "chatting" && !friend?.friendId && friend?.me !== "requested";
+  // Hidden while a request is pending or when they're already friends. After a "No thanks" they can ask again.
+  const requestPending = friend?.me === "requested" && friend.them !== "declined";
+  const canAskFriend = status === "chatting" && !friend?.friendId && !requestPending;
   const friendAction = !canAskFriend ? null : friend?.them === "requested" ? "accept" : "send";
 
   const skipLabel =
@@ -1028,6 +1070,7 @@ function ChatSession() {
       <ChatHeader
         title={title}
         partner={partner}
+        isFriend={!!friend?.friendId}
         menuOpen={menuOpen}
         onMenuOpen={setMenuOpen}
         canEnd={status === "chatting"}
@@ -1047,6 +1090,12 @@ function ChatSession() {
         onNotice={flash}
         onNavigate={guardNav}
       />
+      {unsending && (
+        <UnsendSheet
+          onClose={() => setUnsending(null)}
+          onUnsend={() => getSocket().timeout(8000).emitWithAck("unsend", unsending.id)}
+        />
+      )}
       {sheet === "friends" && <FriendsSheet onClose={() => setSheet(null)} onNavigate={guardNav} />}
       {leaveTo && (
         <Sheet onClose={() => setLeaveTo(null)} label="Leave this chat?">
@@ -1086,10 +1135,11 @@ function ChatSession() {
           onClose={() => setPhoto(null)}
           onReact={live && photo.status !== "sending" && photo.status !== "failed" ? react : undefined}
           onReply={live && photo.status !== "sending" && photo.status !== "failed" ? startReply : undefined}
+          onUnsend={live && photo.status !== "sending" && photo.status !== "failed" ? askUnsend : undefined}
         />
       )}
 
-      <main ref={scrollRef} className="flex-1 overflow-y-auto overscroll-contain">
+      <main ref={scrollRef} className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pt-5 pb-1">
           {status === "searching" || status === "connecting" ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center [animation:fade-up_300ms_ease-out]">
@@ -1105,7 +1155,11 @@ function ChatSession() {
             </div>
           ) : (
             <>
-              <SystemNote>You are now chatting with a stranger. Say hi!</SystemNote>
+              <SystemNote>
+                {friend?.friendId && !friend.eligible
+                  ? "You're already friends! You can turn this off in Customize."
+                  : "You are now chatting with a stranger. Say hi!"}
+              </SystemNote>
               {items.map((it, i) => {
                 if (it.kind === "friend") {
                   return friend ? (
@@ -1142,13 +1196,15 @@ function ChatSession() {
                       onOpenActions={openActions}
                       onReact={react}
                       onReply={startReply}
+                      onUnsend={askUnsend}
                       onJumpTo={jumpTo}
                       onOpenPhoto={setPhoto}
                     />
                     {it.msg.status === "failed" && (
-                      <p className="mt-1 pr-2 text-right text-xs font-medium text-danger-fg [animation:fade-in_200ms_ease-out]">
-                        {failText(it.msg.failReason)}
-                      </p>
+                      <NotSent
+                        reason={it.msg.failReason}
+                        onDelete={() => dispatch({ type: "delete_failed", tempId: it.msg.id })}
+                      />
                     )}
                     {receipt && (
                       <p

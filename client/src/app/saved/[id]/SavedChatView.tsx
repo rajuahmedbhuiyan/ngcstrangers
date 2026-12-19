@@ -9,6 +9,7 @@ import { BackIcon, TrashIcon } from "@/components/chat/Icons";
 import { MessageRow, SystemNote } from "@/components/chat/MessageRow";
 import { deleteSavedChat, getSavedChat, type SavedChat } from "@/lib/api";
 import { formatDate } from "@/lib/format";
+import { useFriendNames } from "@/lib/friends";
 import { BACK } from "@/lib/nav";
 
 export function SavedChatView({ id: idPromise }: { id: Promise<string> }) {
@@ -16,6 +17,8 @@ export function SavedChatView({ id: idPromise }: { id: Promise<string> }) {
   const router = useRouter();
   const [chat, setChat] = useState<SavedChat | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const names = useFriendNames();
+  const friendName = chat?.friendId ? (names[chat.friendId] ?? "Friend") : undefined;
 
   useEffect(() => {
     getSavedChat(id)
@@ -59,9 +62,9 @@ export function SavedChatView({ id: idPromise }: { id: Promise<string> }) {
               <TrashIcon className="size-4" /> Delete
             </button>
           </div>
-          <SystemNote>Chat with a stranger</SystemNote>
+          <SystemNote>Chat with {friendName ?? "a stranger"}</SystemNote>
           {chat.messages.map((m, i) => (
-            <MessageRow key={i} msg={{ id: String(i), ...m }} interactive={false} />
+            <MessageRow key={i} msg={{ id: String(i), ...m }} interactive={false} theirName={friendName} />
           ))}
         </main>
       )}

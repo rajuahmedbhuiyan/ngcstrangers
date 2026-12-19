@@ -6,18 +6,20 @@ import { totalUnread, useFriends } from "@/lib/friends";
 import type { Profile } from "@/lib/profile";
 import { useOnlineCount } from "@/lib/socket";
 import { ChatMenu, type ChatMenuProps } from "./ChatMenu";
-import { DotsIcon } from "./Icons";
+import { DotsIcon, PeopleIcon } from "./Icons";
 import { PartnerPhoto } from "./PartnerPhoto";
 
 type Props = {
   title: string;
   /** Who I'm chatting with, for their photo. */
   partner: Profile | null;
+  /** We're friends: shows a badge. */
+  isFriend: boolean;
   menuOpen: boolean;
   onMenuOpen: (open: boolean) => void;
 } & Omit<ChatMenuProps, "open" | "onClose" | "unread">;
 
-export function ChatHeader({ title, partner, menuOpen, onMenuOpen, ...menu }: Props) {
+export function ChatHeader({ title, partner, isFriend, menuOpen, onMenuOpen, ...menu }: Props) {
   const online = useOnlineCount();
   const { friends, refresh } = useFriends();
   const unread = totalUnread(friends);
@@ -47,6 +49,11 @@ export function ChatHeader({ title, partner, menuOpen, onMenuOpen, ...menu }: Pr
               {online === null ? "…" : online.toLocaleString()}
             </span>
             online
+            {isFriend && (
+              <span className="ml-1 flex items-center gap-1 rounded-full bg-fg/10 px-2 py-0.5 text-xs font-semibold text-accent-fg [animation:fade-in_200ms_ease-out]">
+                <PeopleIcon className="size-3.5" /> Friends
+              </span>
+            )}
           </p>
         </div>
 

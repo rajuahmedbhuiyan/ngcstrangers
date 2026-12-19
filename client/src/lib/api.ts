@@ -7,10 +7,13 @@ export interface SavedMessage {
   at: string;
   replyTo?: { from: "me" | "stranger"; text: string };
   reactions?: { me?: string; stranger?: string };
+  unsent?: boolean;
 }
 
 export interface SavedChatSummary {
   id: string;
+  /** Set when it was with a friend (older servers don't send it). */
+  friendId?: string | null;
   createdAt: string;
   updatedAt: string;
   messageCount: number;
@@ -19,6 +22,8 @@ export interface SavedChatSummary {
 
 export interface SavedChat {
   id: string;
+  /** Set when it was with a friend (older servers don't send it). */
+  friendId?: string | null;
   createdAt: string;
   updatedAt: string;
   messages: SavedMessage[];

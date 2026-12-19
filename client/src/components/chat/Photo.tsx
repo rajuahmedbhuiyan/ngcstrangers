@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { REACTIONS, type ChatMessage } from "@/lib/chat";
 import { useChatImage } from "@/lib/image";
 import { useScrollLock } from "@/lib/useScrollLock";
-import { CloseIcon, ReplyIcon } from "./Icons";
+import { CloseIcon, ReplyIcon, TrashIcon } from "./Icons";
 
 /** Room a photo takes in a bubble, worked out from its size so nothing jumps when it loads. */
 function boxFor({ w, h }: { w: number; h: number }) {
@@ -89,11 +89,14 @@ export function PhotoViewer({
   onClose,
   onReact,
   onReply,
+  onUnsend,
 }: {
   msg: ChatMessage;
   onClose: () => void;
   onReact?: (id: string, emoji: string) => void;
   onReply?: (msg: ChatMessage) => void;
+  /** Takes back one of my own. */
+  onUnsend?: (msg: ChatMessage) => void;
 }) {
   useScrollLock();
   const url = useChatImage(msg.id);
@@ -302,7 +305,7 @@ export function PhotoViewer({
                     onReact(msg.id, emoji);
                     close();
                   }}
-                  className={`flex size-10 items-center justify-center rounded-full text-2xl transition-transform hover:scale-125 active:scale-95 ${
+                  className={`flex size-9 items-center justify-center rounded-full text-2xl sm:size-10 transition-transform hover:scale-125 active:scale-95 ${
                     msg.reactions?.me === emoji ? "bg-white/20" : ""
                   }`}
                 >
@@ -319,11 +322,25 @@ export function PhotoViewer({
                     close();
                   }}
                   aria-label="Reply"
-                  className="flex size-10 items-center justify-center rounded-full text-white hover:bg-white/15"
+                  className="flex size-9 items-center justify-center rounded-full text-white hover:bg-white/15 sm:size-10"
                 >
                   <ReplyIcon />
                 </button>
               </>
+            )}
+            {onUnsend && msg.from === "me" && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUnsend(msg);
+                  close();
+                }}
+                aria-label="Unsend"
+                title="Unsend"
+                className="flex size-9 items-center justify-center rounded-full text-rose-300 hover:bg-white/15 sm:size-10"
+              >
+                <TrashIcon />
+              </button>
             )}
           </div>
         </div>

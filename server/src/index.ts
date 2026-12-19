@@ -6,7 +6,7 @@ import cors from "cors";
 import mongoose from "mongoose";
 import { Server, type Socket } from "socket.io";
 import { Block } from "./models/Block.js";
-import { Chat } from "./models/Chat.js";
+import { Chat, friendIdFrom } from "./models/Chat.js";
 import { DEV_REPORT_MAX, DEV_REPORT_MIN, DeveloperReport, isContact } from "./models/DeveloperReport.js";
 import { Friendship } from "./models/Friendship.js";
 import { LiveRoom } from "./models/LiveRoom.js";
@@ -78,7 +78,14 @@ const io = new Server(server, {
 countConnections(io);
 const push = createPush(io, userRoom);
 app.use("/api/push", push.router);
-const friends = createFriends(io, (a, b) => matchmaker.isBlocked(a, b), block, push.notify);
+const friends = createFriends(
+  io,
+  (a, b) => matchmaker.isBlocked(a, b),
+  block,
+  push.notify,
+  (a, b, friendId) => matchmaker.friendshipChanged(a, b, friendId),
+  (sourceId, sender) => matchmaker.unsentByFriend(sourceId, sender),
+);
 const matchmaker = new Matchmaker(io, friends, (entry) => journal?.add(entry));
 /** These two never meet again: at once here, and after a restart once it's saved. */
 async function block(blockerId: string, blockedId: string) {
@@ -136,7 +143,7 @@ app.get("/api/chats", async (req, res) => {
   if (!ownerId) return void res.status(400).json({ error: "Missing client id" });
   const chats = await Chat.find({ ownerId })
     .sort({ updatedAt: -1 })
-    .select({ messages: { $slice: -1 }, createdAt: 1, updatedAt: 1 })
+    .select({ messages: { $slice: -1 }, roomId: 1, createdAt: 1, updatedAt: 1 })
     .lean();
   const counts = await Chat.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
     { $match: { ownerId } },
@@ -148,6 +155,7 @@ app.get("/api/chats", async (req, res) => {
       id: String(c._id),
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
+      friendId: friendIdFrom(c.roomId),
       messageCount: countById.get(String(c._id)) ?? 0,
       lastMessage: c.messages[0] ?? null,
     })),
@@ -160,7 +168,8 @@ app.get("/api/chats/:id", async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) return void res.status(404).json({ error: "Not found" });
   const chat = await Chat.findOne({ _id: req.params.id, ownerId }).lean();
   if (!chat) return void res.status(404).json({ error: "Not found" });
-  res.json({ id: String(chat._id), createdAt: chat.createdAt, updatedAt: chat.updatedAt, messages: chat.messages });
+  const { roomId, createdAt, updatedAt, messages } = chat;
+  res.json({ id: String(chat._id), friendId: friendIdFrom(roomId), createdAt, updatedAt, messages });
 });
 
 app.delete("/api/chats/:id", async (req, res) => {
@@ -242,6 +251,9 @@ io.on("connection", (socket) => {
   friends.attach(socket);
   stories.attach(socket);
   trackFilterSetting(socket);
+  // Whether stranger chats may show that the two are friends. Counts from the next chat on.
+  socket.data.hidesFriends = socket.handshake.auth?.hidesFriends === true;
+  socket.on("hide_friends", (hide: unknown) => void (socket.data.hidesFriends = hide === true));
   trackPhotos(socket);
   trackProfile(socket, (profile) => {
     matchmaker.updateProfile(socket.id, profile);
@@ -303,6 +315,11 @@ io.on("connection", (socket) => {
     const { messageId, emoji } = (payload ?? {}) as Record<string, unknown>;
     if (typeof messageId !== "string") return;
     matchmaker.react(socket.id, messageId, typeof emoji === "string" ? emoji : null);
+  });
+
+  socket.on("unsend", (messageId: unknown, ack: unknown) => {
+    const ok = typeof messageId === "string" && matchmaker.unsend(socket.id, messageId);
+    if (typeof ack === "function") ack(ok);
   });
 
   // A reloaded / reconnected tab asks to get back into its chat.

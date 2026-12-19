@@ -28,12 +28,13 @@ export function getSocket(): Socket {
       if (socket?.connected && toldAway !== isAway()) socket.emit("hidden", (toldAway = isAway()));
     };
     socket = io(SERVER_URL, {
-      // A function, so every reconnect sends the current word-filter setting too.
+      // A function, so every reconnect sends the current settings too.
       // canCheck: we answer the server's "still searching?" before it pairs us (see the chat page).
       auth: (cb) =>
         cb({
           clientId: getClientId(),
           filterOff: getPrefs().filterOff,
+          hidesFriends: !getPrefs().showFriends,
           profile: publicProfile(),
           canCheck: true,
           hidden: (toldAway = isAway()),

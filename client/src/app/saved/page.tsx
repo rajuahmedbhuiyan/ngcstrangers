@@ -8,11 +8,14 @@ import { Logo } from "@/components/Logo";
 import { PageTransition } from "@/components/PageTransition";
 import { deleteSavedChat, listSavedChats, type SavedChatSummary } from "@/lib/api";
 import { formatDate } from "@/lib/format";
+import { useFriendNames } from "@/lib/friends";
 import { FORWARD } from "@/lib/nav";
 
 export default function SavedChatsPage() {
   const [chats, setChats] = useState<SavedChatSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const names = useFriendNames();
+  const whoIn = (c: SavedChatSummary) => (c.friendId ? (names[c.friendId] ?? "Friend") : "Stranger");
 
   useEffect(() => {
     listSavedChats()
@@ -73,13 +76,14 @@ export default function SavedChatsPage() {
                 className="flex items-center gap-3 rounded-2xl border border-line bg-fg/3 p-4 transition [animation:fade-up_320ms_ease-out_backwards] hover:border-violet-500/40 hover:bg-fg/5"
               >
                 <Link href={`/saved/${c.id}`} transitionTypes={FORWARD} className="min-w-0 flex-1">
-                  <p className="text-sm text-muted">
+                  <p className="truncate text-sm text-muted">
+                    {c.friendId && <span className="font-semibold text-fg-2">{whoIn(c)} · </span>}
                     {formatDate(c.createdAt)} · {c.messageCount} message{c.messageCount === 1 ? "" : "s"}
                   </p>
                   <p className="mt-1 truncate text-fg">
                     {c.lastMessage ? (
                       <>
-                        <span className="text-subtle">{c.lastMessage.from === "me" ? "You: " : "Stranger: "}</span>
+                        <span className="text-subtle">{c.lastMessage.from === "me" ? "You: " : `${whoIn(c)}: `}</span>
                         {c.lastMessage.text}
                       </>
                     ) : (

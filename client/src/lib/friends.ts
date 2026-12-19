@@ -27,6 +27,8 @@ export interface FriendMessage {
   };
   reactions?: { me?: string; friend?: string };
   image?: { w: number; h: number };
+  /** Taken back by who sent it. */
+  unsent?: boolean;
 }
 
 export interface FriendDetail {
@@ -119,6 +121,9 @@ export async function getFriendPhoto(friendId: string, messageId: string): Promi
   return fresh?.size ? fresh : null;
 }
 export const removeFriend = (id: string) => request<void>(`/api/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** Keeps a copy in my saved chats, which stays when the friendship ends. Answers its id there. */
+export const saveFriendChat = (id: string) =>
+  request<{ id: string }>(`/api/friends/${encodeURIComponent(id)}/save`, { method: "POST" }).then((r) => r.id);
 /** Both also end the friendship. They aren't told why. */
 export const blockFriend = (id: string) =>
   request<void>(`/api/friends/${encodeURIComponent(id)}/block`, { method: "POST" });
@@ -155,12 +160,19 @@ export function useFriends() {
     const onPresence = ({ friendId, online }: { friendId: string; online: boolean }) =>
       setFriends((prev) => prev?.map((f) => (f.id === friendId ? { ...f, online } : f)) ?? prev);
     const onNamed = ({ friendId, name }: { friendId: string; name: string }) => nameFriendIfUnnamed(friendId, name);
+    /** Also out of the copy loaded ahead. */
+    const onUnsent = ({ friendId }: { friendId: string }) => {
+      forgetChat(friendId);
+      refresh();
+    };
+    s.on("dm_unsent", onUnsent);
     s.on("friend_named", onNamed);
     s.on("friends_changed", refresh);
     s.on("dm", refresh);
     s.on("connect", refresh);
     s.on("friend_presence", onPresence);
     return () => {
+      s.off("dm_unsent", onUnsent);
       s.off("friend_named", onNamed);
       s.off("friends_changed", refresh);
       s.off("dm", refresh);

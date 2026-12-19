@@ -21,6 +21,8 @@ const MAX_ROOM_MESSAGES = 2000;
 /** All photos in open chats together stay under this; the oldest are dropped first. */
 const IMAGE_MEMORY_MAX = Number(process.env.IMAGE_MEMORY_MB || 80) * 1024 * 1024;
 export const QUOTE_MAX = 160;
+/** What's left of a message that was taken back, also in replies that quote it. */
+export const UNSENT_TEXT = "This message was unsent";
 /** Both people must send this many messages before "Stay in touch" is suggested (anyone can ask sooner). */
 const FRIEND_MIN_MESSAGES = Number(process.env.FRIEND_MIN_MESSAGES) || 10;
 
@@ -39,6 +41,8 @@ interface Participant {
   graceTimer: NodeJS.Timeout | null;
   /** Name / gender / photo they chose to show (all optional). */
   profile: Profile;
+  /** Doesn't want a stranger chat to show that the two are friends. One of them is enough: then neither is told. */
+  hidesFriends: boolean;
 }
 
 interface RoomMessage {
@@ -50,6 +54,8 @@ interface RoomMessage {
   at: number;
   replyTo: { id: string; sender: Participant; text: string } | null;
   reactions: Map<Participant, string>;
+  /** Taken back by who sent it. `text` is just a placeholder then. */
+  unsent?: boolean;
   /**
    * A photo, kept only in memory while the chat exists: never written to the database or to disk
    * (`text` holds a placeholder for those). `data` is dropped when memory runs short or the room goes.
@@ -77,7 +83,7 @@ interface Room {
 export interface StoredRoom {
   id: string;
   startedAt: number;
-  seats: { token: string; clientId: string; present: boolean; profile?: Profile }[];
+  seats: { token: string; clientId: string; present: boolean; profile?: Profile; hidesFriends?: boolean }[];
   messages: {
     id: string;
     tempId: string;
@@ -86,6 +92,7 @@ export interface StoredRoom {
     at: number;
     replyTo: { id: string; by: number; text: string } | null;
     reactions: { by: number; emoji: string }[];
+    unsent?: boolean;
   }[];
   seen: (string | null)[];
   ended: { by: number; reason: EndReason; at: number; bothAway: boolean } | null;
@@ -94,11 +101,15 @@ export interface StoredRoom {
 }
 
 export interface MatchmakerHooks {
+  /** The id of their friendship, or null when they aren't friends. */
+  friendshipOf: (a: string, b: string) => Promise<string | null>;
   /** Persist a friendship and the chat so far once both said yes; returns its id. */
   makeFriends: (a: string, b: string, history: SharedMessage[]) => Promise<string>;
   /** Add or update messages of a chat whose two people are already friends. */
   keepMessages: (friendId: string, messages: SharedMessage[]) => Promise<void>;
   markRead: (friendId: string, clientId: string) => Promise<void>;
+  /** Takes back a message that was also kept in the friend chat. */
+  unsendKept: (friendId: string, sourceId: string, sender: string) => Promise<void>;
 }
 
 const toShared = (m: RoomMessage): SharedMessage => ({
@@ -108,6 +119,7 @@ const toShared = (m: RoomMessage): SharedMessage => ({
   at: new Date(m.at),
   replyTo: m.replyTo ? { sourceId: m.replyTo.id, sender: m.replyTo.sender.clientId, text: m.replyTo.text } : undefined,
   reactions: [...m.reactions].map(([p, emoji]) => ({ by: p.clientId, emoji })),
+  ...(m.unsent && { unsent: true }),
 });
 
 /**
@@ -257,6 +269,7 @@ export class Matchmaker {
       room,
       graceTimer: null,
       profile: (s.data.profile as Profile | undefined) ?? NO_PROFILE,
+      hidesFriends: s.data.hidesFriends === true,
     });
     room.members = [seat(partnerSocket), seat(socket)];
     for (const p of room.members) {
@@ -264,6 +277,12 @@ export class Matchmaker {
       this.byToken.set(p.token, p);
       this.io.to(p.socketId!).emit("matched", { roomId: room.id, token: p.token, partner: this.partnerOf(p).profile });
     }
+    const [a, b] = room.members;
+    if (a.hidesFriends || b.hidesFriends) return;
+    this.hooks
+      .friendshipOf(a.clientId, b.clientId)
+      .then((friendId) => friendId && !room.friend.friendId && !room.ended && this.setFriends(room, friendId))
+      .catch((err) => console.error("friendshipOf failed", err));
   }
 
   cancel(socketId: string) {
@@ -416,6 +435,7 @@ export class Matchmaker {
           clientId: p.clientId,
           present: this.byToken.has(p.token),
           profile: p.profile,
+          hidesFriends: p.hidesFriends,
         })),
         messages: room.messages.map((m) => ({
           id: m.id,
@@ -425,6 +445,7 @@ export class Matchmaker {
           at: m.at,
           replyTo: m.replyTo && { id: m.replyTo.id, by: n(m.replyTo.sender), text: m.replyTo.text },
           reactions: [...m.reactions].map(([p, emoji]) => ({ by: n(p), emoji })),
+          unsent: m.unsent,
         })),
         seen: room.members.map((p) => room.seenBy.get(p) ?? null),
         ended: room.ended && { ...room.ended, by: n(room.ended.by) },
@@ -454,6 +475,7 @@ export class Matchmaker {
       room,
       graceTimer: null,
       profile: s.profile ?? NO_PROFILE,
+      hidesFriends: s.hidesFriends === true,
     }));
     room.members = [members[0], members[1]];
     room.messages = stored.messages.map((m) => ({
@@ -464,6 +486,7 @@ export class Matchmaker {
       at: m.at,
       replyTo: m.replyTo && { id: m.replyTo.id, sender: members[m.replyTo.by], text: m.replyTo.text },
       reactions: new Map(m.reactions.map((r) => [members[r.by], r.emoji])),
+      unsent: m.unsent,
     }));
     room.byId = new Map(room.messages.map((m) => [m.id, m]));
     room.seenBy = new Map(stored.seen.flatMap((id, i) => (id ? [[members[i], id] as const] : [])));
@@ -595,7 +618,7 @@ export class Matchmaker {
     this.keep(room, msg);
     this.keepRead(p);
 
-    if (!room.friend.eligible && room.members.every((m) => (room.sentCount.get(m) ?? 0) >= FRIEND_MIN_MESSAGES)) {
+    if (!room.friend.eligible && !room.friend.friendId && room.members.every((m) => (room.sentCount.get(m) ?? 0) >= FRIEND_MIN_MESSAGES)) {
       room.friend.eligible = true;
       this.emitFriendState(room);
     }
@@ -612,7 +635,8 @@ export class Matchmaker {
     const f = room.friend;
     const partner = this.partnerOf(p);
     if (f.friendId || this.isBlocked(p.clientId, partner.clientId)) return;
-    if (yes ? f.wants.has(p) : f.declined.has(p)) return; // same answer again
+    // Same answer again. Asking once more after a "No thanks" isn't: that's a new request.
+    if (yes ? f.wants.has(p) && !f.declined.has(partner) : f.declined.has(p)) return;
     if (!f.eligible) {
       // Asking before it was suggested: fine in a live chat.
       if (!yes || room.ended) return;
@@ -621,6 +645,7 @@ export class Matchmaker {
     if (yes) {
       f.declined.delete(p);
       f.wants.add(p);
+      f.declined.delete(partner); // an earlier "No thanks" doesn't answer this one
     } else {
       f.wants.delete(p);
       f.declined.add(p);
@@ -638,6 +663,29 @@ export class Matchmaker {
         f.wants.delete(p);
         this.emitTo(p, "friend_error", "Could not save friendship. Try again.");
       }
+    }
+    this.emitFriendState(room);
+  }
+
+  /** Two people became friends somewhere else (friend ID, story), or stopped being friends: their open chat shows it. */
+  friendshipChanged(a: string, b: string, friendId: string | null) {
+    for (const p of this.byToken.values()) {
+      const { room } = p;
+      if (p.clientId !== a || this.partnerOf(p).clientId !== b) continue;
+      if (room.ended || room.friend.friendId === friendId) continue;
+      if (friendId && room.members.some((m) => m.hidesFriends)) continue;
+      // `eligible` shows the card: "You're friends now!"
+      room.friend = { eligible: !!friendId, wants: new Set(), declined: new Set(), friendId: null };
+      this.setFriends(room, friendId);
+    }
+  }
+
+  private setFriends(room: Room, friendId: string | null) {
+    room.friend.friendId = friendId;
+    if (friendId && room.messages.length) {
+      this.hooks
+        .keepMessages(friendId, room.messages.map(toShared))
+        .catch((err) => console.error("keepMessages failed", err));
     }
     this.emitFriendState(room);
   }
@@ -672,7 +720,7 @@ export class Matchmaker {
   react(socketId: string, messageId: string, emoji: string | null) {
     const p = this.bySocket.get(socketId);
     const msg = p?.room.byId.get(messageId);
-    if (!p || !msg || p.room.ended) return;
+    if (!p || !msg || msg.unsent || p.room.ended) return;
     if (emoji === null || msg.reactions.get(p) === emoji) msg.reactions.delete(p);
     else if (REACTIONS.includes(emoji)) msg.reactions.set(p, emoji);
     else return;
@@ -685,6 +733,35 @@ export class Matchmaker {
     for (const member of p.room.members) {
       this.emitTo(member, "reaction", { messageId, reactions: this.reactionsFor(msg, member) });
     }
+  }
+
+  /** Takes back one of this person's own messages: both see only that there was one. */
+  unsend(socketId: string, messageId: string): boolean {
+    const p = this.bySocket.get(socketId);
+    const msg = p?.room.byId.get(messageId);
+    if (!p || !msg || msg.sender !== p || msg.unsent || p.room.ended) return false;
+    this.blank(p.room, msg);
+    const { friendId } = p.room.friend;
+    if (friendId)
+      this.hooks.unsendKept(friendId, messageId, p.clientId).catch((err) => console.error("unsendKept failed", err));
+    return true;
+  }
+
+  /** The same message was taken back in the friend chat. */
+  unsentByFriend(messageId: string, sender: string) {
+    for (const { room } of this.byToken.values()) {
+      const msg = room.byId.get(messageId);
+      if (msg?.sender.clientId === sender) return this.blank(room, msg);
+    }
+  }
+
+  /** It keeps its place in the chat, without anything that was in it. */
+  private blank(room: Room, msg: RoomMessage) {
+    this.dropImage(msg);
+    Object.assign(msg, { unsent: true, text: UNSENT_TEXT, image: undefined, replyTo: null });
+    msg.reactions.clear();
+    for (const m of room.messages) if (m.replyTo?.id === msg.id) m.replyTo.text = UNSENT_TEXT;
+    for (const member of room.members) this.emitTo(member, "unsent", { messageId: msg.id });
   }
 
   /** Transcript of this socket's current (or just-ended) chat, from its point of view. */
@@ -701,6 +778,7 @@ export class Matchmaker {
           at: new Date(v.at),
           replyTo: v.replyTo ? { from: v.replyTo.from, text: v.replyTo.text } : undefined,
           reactions: v.reactions,
+          unsent: v.unsent,
         };
       }),
     };
@@ -802,6 +880,7 @@ export class Matchmaker {
       reactions: this.reactionsFor(m, viewer),
       // Just the size: the picture itself is fetched separately (getImage), so resuming a chat stays light.
       image: m.image ? { w: m.image.w, h: m.image.h } : undefined,
+      unsent: m.unsent,
     };
   }
 

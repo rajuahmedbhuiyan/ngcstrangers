@@ -5,18 +5,19 @@ import { useRouter } from "next/navigation";
 import { use, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertsSwitch } from "@/components/AlertsSwitch";
 import { ActionsBackdrop } from "@/components/chat/ActionsBackdrop";
-import { BackIcon, BanIcon, DotsIcon, FlagIcon, HomeIcon, MuteIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
+import { BackIcon, BanIcon, BookmarkIcon, DotsIcon, FlagIcon, HomeIcon, MuteIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
 import { Composer } from "@/components/chat/Composer";
-import { MessageRow, SystemNote } from "@/components/chat/MessageRow";
+import { MessageRow, NotSent, SystemNote } from "@/components/chat/MessageRow";
 import { PhotoViewer } from "@/components/chat/Photo";
 import { BlockSheet, ReportSheet } from "@/components/chat/SafetySheets";
+import { UnsendSheet } from "@/components/chat/UnsendSheet";
 import { FriendAvatar } from "@/components/friends/Avatar";
 import { MessagesSkeleton } from "@/components/friends/ChatSkeleton";
 import { MenuAction, MenuPopover } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
 import { SwitchRow } from "@/components/SwitchRow";
 import { StoryViewer } from "@/components/stories/StoryViewer";
-import { failText, type ChatMessage, type Quote } from "@/lib/chat";
+import { afterUnsend, asUnsent, type ChatMessage, type Quote } from "@/lib/chat";
 import {
   NOT_FOUND,
   blockFriend,
@@ -29,6 +30,7 @@ import {
   knownChat,
   removeFriend,
   reportFriend,
+  saveFriendChat,
   setFriendMuted,
   setFriendName,
   useFriendMuted,
@@ -36,7 +38,7 @@ import {
   type FriendDetail,
   type FriendMessage,
 } from "@/lib/friends";
-import { BACK, navOptions } from "@/lib/nav";
+import { BACK, FORWARD, navOptions } from "@/lib/nav";
 import { clearFriendAlert, notifyFriend } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
 import { ImageLoaderContext, rememberImage, renameImage, shrinkImage } from "@/lib/image";
@@ -76,6 +78,7 @@ const toLine = (m: FriendMessage): ChatMessage => ({
   replyTo: m.replyTo && { ...m.replyTo, from: m.replyTo.from === "me" ? "me" : "stranger" },
   reactions: toReactions(m.reactions),
   image: m.image,
+  unsent: m.unsent,
 });
 
 /**
@@ -139,6 +142,10 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   };
   const [renameValue, setRenameValue] = useState("");
   const [replyTo, setReplyTo] = useState<Quote | null>(null);
+  /** The photo open full screen. */
+  const [photo, setPhoto] = useState<ChatMessage | null>(null);
+  /** My message that's about to be taken back, once they say yes. */
+  const [unsending, setUnsending] = useState<ChatMessage | null>(null);
   /** The message whose reaction bar is open. */
   /** iPhone: the page sits exactly above the keyboard, header included. */
   const pageRef = useRef<HTMLDivElement>(null);
@@ -147,6 +154,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   const live = !!meta && !removed && connected;
 
   const messagesRef = useRef<Line[]>([]);
+  const unsentIds = useRef(new Set<string>());
   const lastReadSent = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -163,7 +171,9 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
 
   const show = useCallback((d: FriendDetail, askedAt: string) => {
     setMeta({ since: d.since, online: d.online });
-    setMessages((prev) => withNewer(prev, d.messages.map(toLine), askedAt));
+    // One can be taken back while the chat is loading.
+    const loaded = d.messages.map(toLine).map((m) => (unsentIds.current.has(m.id) ? asUnsent(m) : m));
+    setMessages((prev) => withNewer(prev, loaded, askedAt));
     setTheirLastRead(d.theirLastRead);
     setError(null);
   }, []);
@@ -256,11 +266,21 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
           prev.map((x) => (x.id === r.messageId ? { ...x, reactions: toReactions(r.reactions) } : x)),
         );
     };
+    const onUnsent = ({ friendId, messageId }: { friendId: string; messageId: string }) => {
+      if (friendId !== id) return;
+      forgetChat(id); // the copy kept for opening it quickly still has it
+      unsentIds.current.add(messageId);
+      setMessages((prev) => prev.map((x) => afterUnsend(x, messageId)));
+      setActive((a) => (a?.id === messageId ? null : a));
+      setPhoto((p) => (p?.id === messageId ? null : p));
+      setReplyTo((r) => (r?.id === messageId ? null : r));
+    };
     const closeBar = () => setActive(null);
 
     socket.on("dm", onDm);
     socket.on("dm_failed", onFailed);
     socket.on("dm_reaction", onReaction);
+    socket.on("dm_unsent", onUnsent);
     socket.on("disconnect", closeBar);
     socket.on("dm_typing", onTyping);
     socket.on("dm_read", onRead);
@@ -275,6 +295,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
       socket.off("dm", onDm);
       socket.off("dm_failed", onFailed);
       socket.off("dm_reaction", onReaction);
+      socket.off("dm_unsent", onUnsent);
       socket.off("disconnect", closeBar);
       closeBar();
       socket.off("dm_typing", onTyping);
@@ -293,8 +314,11 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   // Keep the newest message in view unless the user scrolled up.
   const count = messages.length;
   const { atBottom, glide } = useStickToBottom(scrollRef, count);
+  const countBefore = useRef(0);
   useEffect(() => {
-    if (count === 0) return;
+    const fewer = count < countBefore.current;
+    countBefore.current = count;
+    if (count === 0 || fewer) return; // one was deleted: stay where they're reading
     if (atBottom.current || messagesRef.current.at(-1)?.from === "me") glide();
   }, [count, atBottom, glide]);
 
@@ -349,13 +373,10 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     setActive({ id: msgId, bar: placeBar(el, scrollRef.current) });
   };
 
-  /** Shown right away; the server's answer follows. The same emoji again removes it. */
-  const [photo, setPhoto] = useState<ChatMessage | null>(null);
-
   // ---------- the story a message answers ----------
 
   const [story, setStory] = useState<StoryPerson | null>(null);
-  const [storyNote, setStoryNote] = useState<{ text: string; wait?: boolean } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; wait?: boolean } | null>(null);
   /** The one tapped last: an answer for an earlier one comes too late. */
   const wanted = useRef<string | null>(null);
   // The page stays alive in the background: don't come back to an open story.
@@ -363,19 +384,19 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     () => () => {
       wanted.current = null;
       setStory(null);
-      setStoryNote(null);
+      setNotice(null);
     },
     [],
   );
   useEffect(() => {
-    if (!storyNote || storyNote.wait) return;
-    const t = setTimeout(() => setStoryNote(null), 3000);
+    if (!notice || notice.wait) return;
+    const t = setTimeout(() => setNotice(null), 3000);
     return () => clearTimeout(t);
-  }, [storyNote]);
+  }, [notice]);
   const openStory = async (storyId: string) => {
     if (wanted.current === storyId) return;
     wanted.current = storyId;
-    setStoryNote({ text: "Opening story…", wait: true });
+    setNotice({ text: "Opening story…", wait: true });
     let note: string | null = null;
     let found: StoryPerson | null = null;
     try {
@@ -386,7 +407,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     }
     if (wanted.current !== storyId) return;
     wanted.current = null;
-    setStoryNote(note ? { text: note } : null);
+    setNotice(note ? { text: note } : null);
     setStory(found);
   };
 
@@ -431,6 +452,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     }, 20_000);
   };
 
+  /** Shown right away; the server's answer follows. The same emoji again removes it. */
   const react = (msgId: string, emoji: string) => {
     setActive(null);
     const msg = messages.find((m) => m.id === msgId);
@@ -442,6 +464,11 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     getSocket().emit("dm_react", { friendId: id, messageId: msgId, emoji: next }, (ok: boolean) => {
       if (!ok) load(); // not saved: show what really is
     });
+  };
+
+  const askUnsend = (msg: ChatMessage) => {
+    setActive(null);
+    setUnsending(msg);
   };
 
   const startReply = (msg: ChatMessage) => {
@@ -463,6 +490,24 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [active, replyTo, menuOpen, sheet]);
 
+  const [saving, setSaving] = useState(false);
+  /** The copy in my saved chats, and the last message that's in it. */
+  const [saved, setSaved] = useState<{ id: string; last: string } | null>(null);
+  const lastId = messages.findLast((m) => m.status !== "sending" && m.status !== "failed")?.id;
+  const isSaved = !!saved && saved.last === lastId;
+  const saveChat = async () => {
+    if (saving || !lastId) return;
+    setSaving(true);
+    try {
+      setSaved({ id: await saveFriendChat(id), last: lastId });
+      setNotice({ text: "Chat saved!" });
+    } catch {
+      setNotice({ text: "Couldn't save the chat. Try again." });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   /** After removing, blocking or reporting: nothing of this friend stays behind. */
   const goodbye = () => {
     writeDraft(id, "");
@@ -482,7 +527,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   };
 
   // Seen / Sent under my latest message.
-  const lastMine = messages.findLastIndex((m) => m.from === "me" && m.status !== "failed");
+  const lastMine = messages.findLastIndex((m) => m.from === "me" && m.status !== "failed" && !m.unsent);
   const receipt = (i: number) => {
     if (i !== lastMine) return null;
     const m = messages[i];
@@ -563,6 +608,24 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
                   <PencilIcon className="size-5 text-muted" /> Rename
                 </MenuAction>
               )}
+              {!removed &&
+                lastId &&
+                (isSaved ? (
+                  <MenuAction
+                    className="text-ok-fg"
+                    onSelect={() => router.push(`/saved/${saved.id}`, { transitionTypes: FORWARD })}
+                  >
+                    <BookmarkIcon /> Saved ✓ · View chat
+                  </MenuAction>
+                ) : (
+                  <MenuAction onSelect={() => void saveChat()}>
+                    <BookmarkIcon className="size-5 shrink-0 text-muted" />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span>{saving ? "Saving…" : saved ? "Save again" : "Save chat"}</span>
+                      <span className="text-[13px] font-normal text-muted">Messages only, not photos</span>
+                    </span>
+                  </MenuAction>
+                ))}
               {!removed && (
                 <>
                   <AlertsSwitch note="Even with site closed" />
@@ -594,7 +657,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
         </div>
       </header>
 
-      <main ref={scrollRef} className="flex-1 overflow-y-auto overscroll-contain">
+      <main ref={scrollRef} className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pt-5 pb-1">
           {error && !meta ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
@@ -625,6 +688,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
                       onOpenActions={openActions}
                       onReact={react}
                       onReply={startReply}
+                      onUnsend={askUnsend}
                       groupFirst={groupFirst}
                       animate={!!m.fresh}
                       highlighted={highlightId === m.id}
@@ -634,9 +698,12 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
                       onOpenPhoto={setPhoto}
                     />
                     {m.status === "failed" && (
-                      <p className="mt-1 pr-2 text-right text-xs font-medium text-danger-fg [animation:fade-in_200ms_ease-out]">
-                        {failText(m.failReason)}
-                      </p>
+                      <NotSent
+                        reason={m.failReason}
+                        onDelete={() =>
+                          setMessages((prev) => prev.filter((x) => !(x.id === m.id && x.status === "failed")))
+                        }
+                      />
                     )}
                     {r && (
                       <p
@@ -669,21 +736,31 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
           onClose={() => setPhoto(null)}
           onReact={live && photo.status !== "sending" && photo.status !== "failed" ? react : undefined}
           onReply={live && photo.status !== "sending" && photo.status !== "failed" ? startReply : undefined}
+          onUnsend={live && photo.status !== "sending" && photo.status !== "failed" ? askUnsend : undefined}
+        />
+      )}
+
+      {unsending && (
+        <UnsendSheet
+          onClose={() => setUnsending(null)}
+          onUnsend={() =>
+            getSocket().timeout(8000).emitWithAck("dm_unsend", { friendId: id, messageId: unsending.id })
+          }
         />
       )}
 
       {story && <StoryViewer people={[story]} start={0} startOf={() => 0} onClose={() => setStory(null)} />}
 
-      {storyNote && (
+      {notice && (
         <div className="relative">
           <p
             role="status"
             // Opening is usually so fast that there's nothing to say: that one waits a moment before it shows.
             className={`absolute bottom-2 left-1/2 z-20 w-max max-w-[90%] -translate-x-1/2 rounded-full border border-line-strong bg-surface px-4 py-2.5 text-sm font-medium shadow-lg ${
-              storyNote.wait ? "[animation:fade-in_200ms_400ms_both]" : "[animation:fade-in_200ms]"
+              notice.wait ? "[animation:fade-in_200ms_400ms_both]" : "[animation:fade-in_200ms]"
             }`}
           >
-            {storyNote.text}
+            {notice.text}
           </p>
         </div>
       )}
@@ -788,6 +865,24 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
               <p className="mt-1 text-sm text-muted">
                 You&apos;ll both lose this conversation and won&apos;t be able to message each other again.
               </p>
+              {lastId && (
+                <button
+                  type="button"
+                  onClick={() => void saveChat()}
+                  disabled={saving || isSaved}
+                  className={`mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-surface-2/70 py-3 font-semibold transition hover:bg-surface-2 ${
+                    isSaved ? "text-ok-fg" : "disabled:opacity-50"
+                  }`}
+                >
+                  <BookmarkIcon />{" "}
+                  {saving ? "Saving…" : isSaved ? "Saved ✓ It's in your saved chats" : "Save chat first (without photos)"}
+                </button>
+              )}
+              {notice && !isSaved && (
+                <p role="alert" className="mt-2 text-center text-sm text-danger-fg">
+                  {notice.text}
+                </p>
+              )}
               <div className="mt-5 grid grid-cols-2 gap-2">
                 <button
                   type="button"

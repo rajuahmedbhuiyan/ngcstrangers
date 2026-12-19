@@ -1,6 +1,7 @@
 "use client";
 
 export interface FriendState {
+  /** Shows the card. Stays false for people who were friends before this chat. */
   eligible: boolean;
   me: "none" | "requested" | "declined";
   them: "none" | "requested" | "declined";

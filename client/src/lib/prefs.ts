@@ -12,6 +12,8 @@ export interface Prefs {
   stories: boolean;
   /** Strangers in that row, not only friends. */
   strangerStories: boolean;
+  /** Say so when a stranger chat is with a friend (only works when the friend has it on too). */
+  showFriends: boolean;
 }
 
 const KEYS: Record<keyof Prefs, string> = {
@@ -21,6 +23,7 @@ const KEYS: Record<keyof Prefs, string> = {
   filterOff: "ngc_filter_off",
   stories: "ngc_stories",
   strangerStories: "ngc_stranger_stories",
+  showFriends: "ngc_show_friends",
 };
 const SERVER_PREFS: Prefs = {
   sound: false,
@@ -29,6 +32,7 @@ const SERVER_PREFS: Prefs = {
   filterOff: false,
   stories: true,
   strangerStories: true,
+  showFriends: true,
 };
 const listeners = new Set<() => void>();
 let cache: Prefs | null = null;
@@ -43,6 +47,7 @@ export function getPrefs(): Prefs {
     filterOff: localStorage.getItem(KEYS.filterOff) === "on",
     stories: localStorage.getItem(KEYS.stories) !== "off",
     strangerStories: localStorage.getItem(KEYS.strangerStories) !== "off",
+    showFriends: localStorage.getItem(KEYS.showFriends) !== "off",
   };
   return cache;
 }

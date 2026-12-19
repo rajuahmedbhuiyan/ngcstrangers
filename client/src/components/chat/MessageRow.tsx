@@ -1,10 +1,10 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { REACTIONS, whoLabel, type ChatMessage } from "@/lib/chat";
+import { REACTIONS, failText, whoLabel, type ChatMessage } from "@/lib/chat";
 import type { BarPlace } from "@/lib/reactionBar";
 import { MessageText } from "./MessageText";
-import { ReplyIcon } from "./Icons";
+import { ReplyIcon, TrashIcon } from "./Icons";
 import { PhotoInBubble } from "./Photo";
 
 const SWIPE_TRIGGER = 56;
@@ -20,6 +20,8 @@ interface Props {
   onOpenActions?: (id: string, el: HTMLElement) => void;
   onReact?: (id: string, emoji: string) => void;
   onReply?: (msg: ChatMessage) => void;
+  /** Takes back one of my own messages. */
+  onUnsend?: (msg: ChatMessage) => void;
   onJumpTo?: (id: string) => void;
   /** Tapping the quote of a story opens it. */
   onOpenStory?: (id: string) => void;
@@ -65,6 +67,7 @@ export function MessageRow({
   onOpenActions,
   onReact,
   onReply,
+  onUnsend,
   onJumpTo,
   onOpenStory,
   theirName,
@@ -75,7 +78,7 @@ export function MessageRow({
   const mine = msg.from === "me";
   const failed = msg.status === "failed";
   const hasReactions = Object.values(msg.reactions ?? {}).some(Boolean);
-  const canAct = interactive && !msg.status?.match(/sending|failed/);
+  const canAct = interactive && !msg.unsent && !msg.status?.match(/sending|failed/);
 
   const who = msg.replyTo && ((msg.replyTo.from === "stranger" && theirName) || whoLabel(msg.replyTo.from));
   const story = msg.replyTo?.story && {
@@ -83,7 +86,8 @@ export function MessageRow({
     whose: msg.replyTo.from === "me" ? "📸 Your story" : `📸 ${who}'s story`,
   };
 
-  // Swipe right to reply (touch devices).
+  // Swipe towards the middle to reply (touch devices): theirs to the right, mine to the left. `dx` is how far.
+  const inward = mine ? -1 : 1;
   const [dx, setDx] = useState(0);
   const touch = useRef<{ x: number; y: number; locked: boolean | null } | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
@@ -106,7 +110,7 @@ export function MessageRow({
     >
       <div
         className="relative max-w-[78%] sm:max-w-[65%]"
-        style={dx ? { transform: `translateX(${dx}px)` } : { transition: "transform 150ms" }}
+        style={dx ? { transform: `translateX(${dx * inward}px)` } : { transition: "transform 150ms" }}
         onTouchStart={(e) => {
           if (!canAct) return;
           touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, locked: null };
@@ -117,7 +121,7 @@ export function MessageRow({
           const ddx = e.touches[0].clientX - t.x;
           const ddy = e.touches[0].clientY - t.y;
           if (t.locked === null && (Math.abs(ddx) > 8 || Math.abs(ddy) > 8)) t.locked = Math.abs(ddx) > Math.abs(ddy);
-          if (t.locked) setDx(Math.max(0, Math.min(ddx, 80)));
+          if (t.locked) setDx(Math.max(0, Math.min(ddx * inward, 80)));
         }}
         onTouchEnd={() => {
           if (dx >= SWIPE_TRIGGER) onReply?.(msg);
@@ -127,7 +131,7 @@ export function MessageRow({
       >
         {dx > 0 && (
           <span
-            className="absolute top-1/2 -left-9 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-surface-2 text-accent-fg"
+            className={`absolute top-1/2 ${mine ? "-right-9" : "-left-9"} flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-surface-2 text-accent-fg`}
             style={{ opacity: Math.min(dx / SWIPE_TRIGGER, 1) }}
           >
             <ReplyIcon className="size-4" />
@@ -146,7 +150,7 @@ export function MessageRow({
                 key={emoji}
                 type="button"
                 onClick={() => onReact?.(msg.id, emoji)}
-                className={`flex size-10 items-center justify-center rounded-full text-2xl transition-transform duration-150 hover:scale-125 active:scale-95 ${
+                className={`flex size-9 items-center justify-center rounded-full text-2xl sm:size-10 transition-transform duration-150 hover:scale-125 active:scale-95 ${
                   msg.reactions?.me === emoji ? "bg-fg/15" : ""
                 }`}
               >
@@ -158,10 +162,21 @@ export function MessageRow({
               type="button"
               onClick={() => onReply?.(msg)}
               aria-label="Reply"
-              className="flex size-10 items-center justify-center rounded-full text-accent-fg transition hover:bg-fg/10"
+              className="flex size-9 items-center justify-center rounded-full text-accent-fg transition hover:bg-fg/10 sm:size-10"
             >
               <ReplyIcon />
             </button>
+            {mine && onUnsend && (
+              <button
+                type="button"
+                onClick={() => onUnsend(msg)}
+                aria-label="Unsend"
+                title="Unsend"
+                className="flex size-9 items-center justify-center rounded-full text-danger-fg transition hover:bg-fg/10 sm:size-10"
+              >
+                <TrashIcon />
+              </button>
+            )}
           </div>
         )}
 
@@ -171,11 +186,13 @@ export function MessageRow({
           className={`rounded-[20px] ${msg.image ? "overflow-hidden" : "px-3.5 py-2"} text-[15px] leading-[1.45] break-words whitespace-pre-wrap transition-[box-shadow,opacity] duration-200 ${
             canAct ? "cursor-pointer select-none sm:select-text" : ""
           } ${
-            mine
-              ? `rounded-br-md bg-linear-to-br from-violet-600 to-fuchsia-600 text-white shadow-sm shadow-violet-950/30 ${
-                  groupFirst ? "" : "rounded-tr-md"
-                }`
-              : `rounded-bl-md bg-surface-2 text-fg ${groupFirst ? "" : "rounded-tl-md"}`
+            msg.unsent
+              ? `border border-line-strong text-muted italic ${mine ? "rounded-br-md" : "rounded-bl-md"}`
+              : mine
+                ? `rounded-br-md bg-linear-to-br from-violet-600 to-fuchsia-600 text-white shadow-sm shadow-violet-950/30 ${
+                    groupFirst ? "" : "rounded-tr-md"
+                  }`
+                : `rounded-bl-md bg-surface-2 text-fg ${groupFirst ? "" : "rounded-tl-md"}`
           } ${msg.status === "sending" ? "opacity-70" : ""} ${failed ? "opacity-60 ring-1 ring-rose-400/70" : ""} ${
             active || highlighted ? "ring-2 ring-violet-300/80 ring-offset-2 ring-offset-bg" : ""
           }`}
@@ -226,6 +243,23 @@ export function MessageRow({
         </div>
       )}
     </div>
+  );
+}
+
+/** Under a message that wasn't delivered: why, and a way to get rid of it. Nobody else ever saw it, so it doesn't ask. */
+export function NotSent({ reason, onDelete }: { reason?: string; onDelete: () => void }) {
+  return (
+    <p className="mt-1 pr-2 text-right text-xs font-medium text-danger-fg [animation:fade-in_200ms_ease-out]">
+      {failText(reason)}
+      <button
+        type="button"
+        onClick={onDelete}
+        aria-label="Delete unsent message"
+        className="relative ml-2 font-semibold underline underline-offset-2 before:absolute before:-inset-x-2 before:-inset-y-2.5 hover:opacity-80"
+      >
+        Delete
+      </button>
+    </p>
   );
 }
 

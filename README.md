@@ -32,7 +32,10 @@ To test, open two browser windows (one normal, one private/incognito) and press 
   returns, and expire after 15 minutes. A hard crash still loses them.
 - If your connection drops for too long, **Reconnect** reopens the chat as long as the stranger is still there.
 - Reloading keeps you in the chat (a per-tab resume token; the chat waits 15s for you).
-- Reply (tap a message or swipe right) and react (😂 ❤️ 😮 😢 😠 👍).
+- Reply (tap a message, or swipe it towards the middle: theirs right, yours left) and react (😂 ❤️ 😮 😢 😠 👍).
+- Unsend (tap your own message, then the trash): both then see "This message was unsent" in its place, in stranger and
+  friend chats, also where replies quote it. Copies someone already saved keep it.
+- A message that couldn't be sent says why, with a "Delete" next to it.
 - Abusive words (English, Bangla, Banglish) are blocked by the server in stranger and friend chats. Edit the list in
   `server/src/moderation/words.ts`, then run `npm test` in `server/`.
 - **Profile** (⋮ menu, optional): photo, name and gender, shown to the strangers you chat with. **Visible to strangers** turns
@@ -43,7 +46,10 @@ To test, open two browser windows (one normal, one private/incognito) and press 
 - **Friends:** send a friend request from the ⋮ menu anytime, or use the "Stay in touch" card suggested after both people
   send 10 messages (`FRIEND_MIN_MESSAGES`). If both say yes they become friends, and their chat so far (and the rest of it)
   is kept in the friend chat at `/friends/:id`, which also has replies, reactions, online status, typing and Seen.
-  Its ⋮ menu: rename, mute (this browser only), report, block and remove. Reporting also blocks; all three delete the chat for both.
+  "No thanks" only answers that one request: either of them can send another later in the chat.
+  Friends who are matched in a stranger chat see that they're friends, and that chat is kept in their friend chat too,
+  unless one of them turned that off in Customize: then it's like any other stranger chat for both.
+  Its ⋮ menu: rename, save chat (a copy without photos in `/saved`, which stays when the friendship ends), mute (this browser only), report, block and remove. Reporting also blocks; all three delete the chat for both.
 - **Notifications:** with "Message alerts" on (home, chat or friend menu), friends' messages arrive even when the site is closed (web push), for friends
   who aren't muted and only while they aren't using the site anywhere (on a computer, a window they're not working in doesn't count). `client/public/sw.js` shows them and is only installed for people who turn
   alerts on; the names shown never leave the browser. On iPhone the site must be added to the Home Screen first. Browsers
@@ -63,7 +69,7 @@ To test, open two browser windows (one normal, one private/incognito) and press 
 - **Friend ID:** six letters and digits, unique, made the first time it's shown (`friendcodes`). Typing someone's ID sends
   them a friend request. It isn't secret and says nothing about the browser id behind it.
 - **Home ⋮ menu:** profile, friend requests (when there are any), friend ID, saved chats, sound, message alerts, sensitive
-  words and Customize (stories on home, strangers' stories). These choices stay in the browser.
+  words and Customize (stories on home, strangers' stories, showing friends in stranger chat). These choices stay in the browser.
   "Report to developer" (10 to 2000 characters) is stored in `developerreports`, with an email or WhatsApp
   number if they want an answer. With `RESEND_API_KEY` and `DEVELOPER_EMAIL` set on the server, each one is also emailed.
 - **Backup code:** your anonymous browser id shown as a code. Using it in another browser restores friends,
@@ -82,6 +88,7 @@ Every message between strangers is saved, whether or not anyone presses "Save ch
   `replyTo` (`messageId`, `sender`, `text`), `reactions` (`by`, `emoji`).
 
 Read one chat in order: `db.messages.find({ conversationId: "…" }).sort({ seq: 1 })`.
+Unsent messages stay here (so reports can be checked), but in friend chats only the note that there was one is kept.
 Friend chats are in `friendships` and `friendmessages`. Messages blocked by the word filter aren't saved.
 
 Chats never wait for the database. A message is first added to a file in `server/data/journal` (change with `JOURNAL_DIR`),

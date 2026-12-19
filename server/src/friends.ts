@@ -7,13 +7,14 @@ import { isAbusive } from "./moderation/filter.js";
 import { abusiveBlock } from "./moderation/optOut.js";
 import { ownerFrom, rateLimiter } from "./auth.js";
 import { addressOf, limitPer } from "./limits.js";
+import { Chat, friendRoom } from "./models/Chat.js";
 import { FriendCode } from "./models/FriendCode.js";
 import { FriendMessage } from "./models/FriendMessage.js";
 import { FriendRequest } from "./models/FriendRequest.js";
 import { Friendship } from "./models/Friendship.js";
 import { REPORT_REASONS, Report } from "./models/Report.js";
 import { Story } from "./models/Story.js";
-import { QUOTE_MAX, REACTIONS } from "./matchmaker.js";
+import { QUOTE_MAX, REACTIONS, UNSENT_TEXT } from "./matchmaker.js";
 import type { Profile } from "./profile.js";
 import type { FriendNote } from "./push.js";
 import { getFile, putWebp, r2Ready, removeFiles, signedUrl } from "./r2.js";
@@ -39,6 +40,7 @@ export interface SharedMessage {
   at: Date;
   replyTo?: { sourceId: string; sender: string; text: string };
   reactions: { by: string; emoji: string }[];
+  unsent?: boolean;
 }
 
 /** A photo in a message: its file in R2, or the picture itself when it has to go in the database. */
@@ -82,6 +84,10 @@ export function createFriends(
   isBlocked: (a: string, b: string) => boolean,
   block: (blocker: string, blocked: string) => Promise<void>,
   notify: (to: string, note: FriendNote) => Promise<void>,
+  /** Two people became friends outside a stranger chat, or (null) stopped being friends. */
+  changed: (a: string, b: string, friendId: string | null) => void,
+  /** A message carried over from a stranger chat was taken back: that chat may still be open. */
+  unsentHere: (sourceId: string, sender: string) => void,
 ) {
   const isOnline = (clientId: string) => (io.sockets.adapter.rooms.get(userRoom(clientId))?.size ?? 0) > 0;
 
@@ -109,6 +115,13 @@ export function createFriends(
     return id;
   }
 
+  /** The id of their friendship, or null when they aren't friends. */
+  async function friendshipOf(a: string, b: string): Promise<string | null> {
+    if (mongoose.connection.readyState !== 1) return null;
+    const f = await Friendship.findOne({ key: [a, b].sort().join("|") }, { _id: 1 }).lean();
+    return f && String(f._id);
+  }
+
   /** Copy stranger-chat messages into the friend chat. Safe to repeat: each one is stored once, then updated. */
   async function keepMessages(friendId: string, messages: SharedMessage[]) {
     const last = messages.at(-1);
@@ -132,6 +145,37 @@ export function createFriends(
   async function markRead(friendId: string, clientId: string) {
     await Friendship.updateOne({ _id: friendId }, { $max: { [`reads.${clientId}`]: new Date() } });
   }
+
+  /**
+   * Takes back one of the sender's own messages. It keeps its place in the chat, but nothing that was in it: the text,
+   * the photo and what replies quote of it are deleted.
+   */
+  async function unsend(friendId: string, which: { _id: string } | { sourceId: string }, sender: string) {
+    // Gives the message as it was.
+    const msg = await FriendMessage.findOneAndUpdate(
+      { ...which, friendshipId: friendId, sender, unsent: { $ne: true } },
+      { $set: { unsent: true, text: UNSENT_TEXT, reactedHere: true }, $unset: { image: 1, replyTo: 1, reactions: 1 } },
+      { returnDocument: "before", projection: { "image.data": 0 } },
+    ).lean();
+    if (!msg) return null;
+    if (msg.image?.key) void removeFiles([msg.image.key]);
+    const quotes: Record<string, unknown>[] = [{ "replyTo.messageId": msg._id }];
+    if (msg.sourceId) quotes.push({ "replyTo.sourceId": msg.sourceId });
+    const [f] = await Promise.all([
+      Friendship.findById(friendId, { members: 1 }).lean(),
+      FriendMessage.updateMany({ friendshipId: friendId, $or: quotes }, { $set: { "replyTo.text": UNSENT_TEXT } }),
+      // Only if the friends list shows this one. Taking something back isn't news: the list keeps its order.
+      Friendship.updateOne(
+        { _id: friendId, "lastMessage.at": msg.at, "lastMessage.sender": sender },
+        { $set: { "lastMessage.text": UNSENT_TEXT } },
+        { timestamps: false },
+      ),
+    ]);
+    for (const m of new Set(f?.members)) io.to(userRoom(m)).emit("dm_unsent", { friendId, messageId: String(msg._id) });
+    return msg;
+  }
+  const unsendKept = async (friendId: string, sourceId: string, sender: string) =>
+    void (await unsend(friendId, { sourceId }, sender));
 
   // ---------- friend IDs ----------
 
@@ -162,6 +206,7 @@ export function createFriends(
   async function accept(a: string, b: string, names: Record<string, string | null | undefined> = {}) {
     await FriendRequest.deleteMany({ $or: [{ from: a, to: b }, { from: b, to: a }] });
     const friendId = await makeFriends(a, b, []);
+    changed(a, b, friendId);
     for (const [to, about] of [[a, b], [b, a]]) {
       const name = profileOf(io, about).name ?? names[about];
       if (name) io.to(userRoom(to)).emit("friend_named", { friendId, name });
@@ -209,6 +254,7 @@ export function createFriends(
           friendshipId: f._id,
           sender: other,
           at: { $gt: reads[me] ?? new Date(0) },
+          unsent: { $ne: true },
         });
         return {
           id: String(f._id),
@@ -337,8 +383,45 @@ export function createFriends(
           : undefined,
         reactions: m.reactions?.length ? reactionsFor(m.reactions, me) : undefined,
         image: m.image ? { w: m.image.w, h: m.image.h } : undefined,
+        unsent: m.unsent || undefined,
       })),
     });
+  });
+
+  const allowSave = limitPer(10, 60_000);
+  /** Keeps a copy in my saved chats, as much as the chat shows. Photos are only mentioned: they go with the friendship. */
+  router.post("/:id/save", async (req, res) => {
+    const me = ownerFrom(req);
+    if (!me) return void res.status(400).json({ error: "Missing client id" });
+    if (!allowSave(me)) return void res.status(429).json({ error: "slow_down" });
+    const f = await membership(req.params.id, me);
+    if (!f) return void res.status(404).json({ error: "Friend not found" });
+    const messages = await FriendMessage.find({ friendshipId: f._id }, { image: 0 })
+      .sort({ at: -1, _id: -1 })
+      .limit(HISTORY_LIMIT)
+      .lean();
+    if (!messages.length) return void res.status(409).json({ error: "empty" });
+    // Saved chats call the other person "stranger".
+    const who = (clientId?: string | null) => (clientId === me ? ("me" as const) : ("stranger" as const));
+    const chat = await Chat.findOneAndUpdate(
+      { ownerId: me, roomId: friendRoom(String(f._id)) },
+      {
+        $set: {
+          messages: messages.reverse().map((m) => ({
+            from: who(m.sender),
+            text: m.text,
+            at: m.at,
+            replyTo: m.replyTo ? { from: who(m.replyTo.sender), text: m.replyTo.text } : undefined,
+            reactions: m.reactions?.length
+              ? Object.fromEntries(m.reactions.map((r) => [who(r.by), r.emoji]))
+              : undefined,
+            unsent: m.unsent || undefined,
+          })),
+        },
+      },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
+    );
+    res.json({ id: String(chat._id) });
   });
 
   /** A photo from a friend chat, for its two members only. */
@@ -421,6 +504,7 @@ export function createFriends(
     ).lean();
     await Promise.all([Friendship.deleteOne({ _id: f._id }), FriendMessage.deleteMany({ friendshipId: f._id })]);
     void removeFiles(photos.map((m) => m.image!.key!));
+    changed(f.members[0], f.members[1], null);
     for (const m of f.members) {
       io.to(userRoom(m)).emit("friend_removed", { friendId: String(f._id) });
       io.to(userRoom(m)).emit("friends_changed");
@@ -564,7 +648,7 @@ export function createFriends(
         // One atomic step, so both people reacting at the same moment can't undo each other.
         const others = { $filter: { input: { $ifNull: ["$reactions", []] }, cond: { $ne: ["$$this.by", me] } } };
         const msg = await FriendMessage.findOneAndUpdate(
-          { _id: messageId, friendshipId: f._id },
+          { _id: messageId, friendshipId: f._id, unsent: { $ne: true } },
           [
             {
               $set: {
@@ -590,6 +674,24 @@ export function createFriends(
       }
     });
 
+    const allowUnsend = rateLimiter(15, 3000);
+
+    /** Take back one of my own messages. Answers true once it's done. */
+    socket.on("dm_unsend", async (payload: unknown, done: unknown) => {
+      const answer = (ok: boolean) => typeof done === "function" && done(ok);
+      const { friendId, messageId } = (payload ?? {}) as Record<string, unknown>;
+      if (typeof messageId !== "string" || !mongoose.isValidObjectId(messageId) || !allowUnsend()) return answer(false);
+      try {
+        const f = await membership(friendId, me);
+        const msg = f && (await unsend(String(f._id), { _id: messageId }, me));
+        if (msg?.sourceId) unsentHere(msg.sourceId, me);
+        answer(!!msg);
+      } catch (err) {
+        console.error("dm_unsend failed", err);
+        answer(false);
+      }
+    });
+
     socket.on("dm_typing", async (payload: unknown) => {
       const { friendId, typing } = (payload ?? {}) as Record<string, unknown>;
       const f = await membership(friendId, me);
@@ -607,5 +709,5 @@ export function createFriends(
     });
   }
 
-  return { router, attach, ask, makeFriends, keepMessages, markRead };
+  return { router, attach, ask, friendshipOf, makeFriends, keepMessages, markRead, unsendKept };
 }
