@@ -8,6 +8,7 @@ import { ActionsBackdrop } from "@/components/chat/ActionsBackdrop";
 import { BackIcon, BanIcon, BookmarkIcon, DotsIcon, FlagIcon, HomeIcon, MuteIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
 import { Composer } from "@/components/chat/Composer";
 import { MessageRow, NotSent, SystemNote } from "@/components/chat/MessageRow";
+import { ProfilePhotoSheet } from "@/components/chat/PartnerPhoto";
 import { PhotoViewer } from "@/components/chat/Photo";
 import { BlockSheet, ReportSheet } from "@/components/chat/SafetySheets";
 import { UnsendSheet } from "@/components/chat/UnsendSheet";
@@ -24,7 +25,9 @@ import {
   chatOnItsWay,
   defaultFriendName,
   forgetChat,
+  forgetFriend,
   friendName,
+  friendRead,
   getFriend,
   getFriendPhoto,
   isFriendMuted,
@@ -36,6 +39,7 @@ import {
   setFriendName,
   useFriendMuted,
   useFriendNames,
+  useKnownFriend,
   type FriendDetail,
   type FriendMessage,
   type FriendProfile,
@@ -134,7 +138,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     setDraft(readDraft(id));
   }, [id]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [sheet, setSheet] = useState<"rename" | "report" | "block" | "remove" | null>(null);
+  const [sheet, setSheet] = useState<"rename" | "photo" | "report" | "block" | "remove" | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const jumpTo = (msgId: string) => {
@@ -166,8 +170,11 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   const typingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const theirTypingTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  const name = meta ? friendName(names[id], meta) : (names[id] ?? "Friend");
-  const gender = genderLabel(meta?.gender ?? null);
+  /** Who it is, from the friends list while the chat is still loading. */
+  const listed = useKnownFriend(id);
+  const person = meta ?? listed;
+  const name = person ? friendName(names[id], person) : (names[id] ?? "Friend");
+  const gender = genderLabel(person?.gender ?? null);
   const nameRef = useRef(name);
   useEffect(() => {
     nameRef.current = name;
@@ -183,7 +190,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   }, []);
 
   const friendGone = useCallback(() => {
-    forgetChat(id);
+    forgetFriend(id);
     setRemoved(true);
     setReplyTo(null);
     setActive(null);
@@ -204,6 +211,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     if (document.visibilityState !== "visible") return;
     void clearFriendAlert(id);
     const last = messagesRef.current.findLast((m) => m.from === "stranger");
+    if (last) friendRead(id);
     if (last && last.id !== lastReadSent.current) {
       lastReadSent.current = last.id;
       getSocket().emit("dm_read", id);
@@ -521,7 +529,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   const goodbye = () => {
     writeDraft(id, "");
     setFriendMuted(id, false);
-    forgetChat(id);
+    forgetFriend(id);
     router.push("/", navOptions("/"));
   };
 
@@ -569,16 +577,22 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
           >
             <BackIcon />
           </Link>
+          <FriendAvatar
+            id={id}
+            name={name}
+            photo={person?.photo}
+            onOpenPhoto={() => setSheet("photo")}
+            online={removed ? undefined : meta?.online}
+          />
           <button
             type="button"
             onClick={() => {
               setRenameValue(names[id] ?? "");
               setSheet("rename");
             }}
-            className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-1 text-left"
+            className="ml-1 flex min-w-0 flex-1 items-center rounded-2xl py-1 text-left"
             title="Rename"
           >
-            <FriendAvatar id={id} name={name} photo={meta?.photo} online={removed ? undefined : meta?.online} />
             <span className="min-w-0">
               <span className="block truncate font-semibold">
                 {name}
@@ -791,6 +805,10 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
         theirName={name}
         typingName={typing && !removed && connected ? name : null}
       />
+
+      {sheet === "photo" && person?.photo && (
+        <ProfilePhotoSheet photo={person.photo} name={name} gender={gender} onClose={() => setSheet(null)} />
+      )}
 
       {sheet === "rename" && (
         <Sheet onClose={() => setSheet(null)} label="Rename friend">

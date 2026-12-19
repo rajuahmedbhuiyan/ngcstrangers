@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { getClientId } from "./clientId";
 import { SERVER_URL } from "./config";
 import type { Profile } from "./profile";
@@ -141,57 +141,127 @@ export const identitySummary = (clientId: string) =>
 /** A friend changed, showed or hid their profile. */
 export type FriendProfile = { friendId: string } & Profile;
 
+interface FriendList {
+  /** Null until it's loaded for the first time in this browser. */
+  friends: FriendSummary[] | null;
+  requests: FriendRequest[];
+  error: boolean;
+}
+
+// The list as it was last, also after a reload: it's there at once, and brought up to date without anyone noticing.
+const LIST_KEY = "ngc_friends";
+const NO_LIST: FriendList = { friends: null, requests: [], error: false };
+const listListeners = new Set<() => void>();
+let list: FriendList | null = null;
+
+function readList(): FriendList {
+  if (list) return list;
+  list = NO_LIST;
+  try {
+    const saved = JSON.parse(localStorage.getItem(LIST_KEY) ?? "null");
+    // Another person's list, after switching with a backup code, doesn't count.
+    if (saved?.owner === getClientId() && Array.isArray(saved.friends) && Array.isArray(saved.requests)) {
+      // Who's online is only known once the server says so.
+      const friends = (saved.friends as FriendSummary[]).map((f) => ({ ...f, online: false }));
+      list = { friends, requests: saved.requests, error: false };
+    }
+  } catch {}
+  return list;
+}
+
+function changeList(change: Partial<FriendList>) {
+  list = { ...readList(), ...change };
+  const { friends, requests } = list;
+  try {
+    if (friends) localStorage.setItem(LIST_KEY, JSON.stringify({ owner: getClientId(), friends, requests }));
+  } catch {} // full or blocked: it's still in memory
+  listListeners.forEach((l) => l());
+}
+
+const changeFriend = (id: string, change: Partial<FriendSummary>) => {
+  const { friends } = readList();
+  if (friends?.some((f) => f.id === id)) {
+    changeList({ friends: friends.map((f) => (f.id === id ? { ...f, ...change } : f)) });
+  }
+};
+
+/** Their messages were read here: the list doesn't have to wait for the server to know. */
+export const friendRead = (id: string) => {
+  if (readList().friends?.some((f) => f.id === id && f.unread)) changeFriend(id, { unread: 0 });
+};
+
+/** Not friends anymore: nothing of them stays in memory or in the list. */
+export function forgetFriend(id: string) {
+  forgetChat(id);
+  const { friends } = readList();
+  if (friends?.some((f) => f.id === id)) changeList({ friends: friends.filter((f) => f.id !== id) });
+}
+
+let lastAsked = 0;
+/** Gets the list again. What's there stays on screen meanwhile. */
+function refreshList() {
+  const asked = ++lastAsked;
+  listFriends()
+    .then((friends) => asked === lastAsked && changeList({ friends, error: false }))
+    .catch(() => asked === lastAsked && changeList({ error: true }));
+  request<FriendRequest[]>("/api/friends/requests")
+    .then((requests) => asked === lastAsked && changeList({ requests }))
+    .catch(() => {}); // keeps the ones it has
+}
+
+/** Keeps the list up to date while something shows it. Returns the way to stop. */
+function watchList() {
+  const s = getSocket();
+  const onPresence = ({ friendId, online }: { friendId: string; online: boolean }) => changeFriend(friendId, { online });
+  const onProfile = ({ friendId, ...profile }: FriendProfile) => changeFriend(friendId, profile);
+  const onNamed = ({ friendId, name }: { friendId: string; name: string }) => nameFriendIfUnnamed(friendId, name);
+  /** Also out of the copy loaded ahead. */
+  const onUnsent = ({ friendId }: { friendId: string }) => {
+    forgetChat(friendId);
+    refreshList();
+  };
+  s.on("dm_unsent", onUnsent);
+  s.on("friend_named", onNamed);
+  s.on("friends_changed", refreshList);
+  s.on("dm", refreshList);
+  s.on("connect", refreshList);
+  s.on("friend_presence", onPresence);
+  s.on("friend_profile", onProfile);
+  return () => {
+    s.off("dm_unsent", onUnsent);
+    s.off("friend_named", onNamed);
+    s.off("friends_changed", refreshList);
+    s.off("dm", refreshList);
+    s.off("connect", refreshList);
+    s.off("friend_presence", onPresence);
+    s.off("friend_profile", onProfile);
+  };
+}
+
+const subscribeList = (l: () => void) => {
+  listListeners.add(l);
+  return () => void listListeners.delete(l);
+};
+
+/** How many places show the list now: they share it, so the server is only asked once. */
+let shownIn = 0;
+let stopWatching = () => {};
+
 /** Live friend list: refreshes on new friends, messages and presence changes. */
 export function useFriends() {
-  const [friends, setFriends] = useState<FriendSummary[] | null>(null);
-  const [requests, setRequests] = useState<FriendRequest[]>([]);
-  const [error, setError] = useState(false);
-
-  const refresh = useCallback(() => {
-    listFriends()
-      .then((f) => {
-        setFriends(f);
-        setError(false);
-      })
-      .catch(() => setError(true));
-    request<FriendRequest[]>("/api/friends/requests")
-      .then(setRequests)
-      .catch(() => {}); // keeps the ones it has
-  }, []);
-
   useEffect(() => {
-    refresh();
-    const s = getSocket();
-    const onPresence = ({ friendId, online }: { friendId: string; online: boolean }) =>
-      setFriends((prev) => prev?.map((f) => (f.id === friendId ? { ...f, online } : f)) ?? prev);
-    const onProfile = ({ friendId, ...profile }: FriendProfile) =>
-      setFriends((prev) => prev?.map((f) => (f.id === friendId ? { ...f, ...profile } : f)) ?? prev);
-    const onNamed = ({ friendId, name }: { friendId: string; name: string }) => nameFriendIfUnnamed(friendId, name);
-    /** Also out of the copy loaded ahead. */
-    const onUnsent = ({ friendId }: { friendId: string }) => {
-      forgetChat(friendId);
-      refresh();
-    };
-    s.on("dm_unsent", onUnsent);
-    s.on("friend_named", onNamed);
-    s.on("friends_changed", refresh);
-    s.on("dm", refresh);
-    s.on("connect", refresh);
-    s.on("friend_presence", onPresence);
-    s.on("friend_profile", onProfile);
+    refreshList();
+    if (!shownIn++) stopWatching = watchList();
     return () => {
-      s.off("dm_unsent", onUnsent);
-      s.off("friend_named", onNamed);
-      s.off("friends_changed", refresh);
-      s.off("dm", refresh);
-      s.off("connect", refresh);
-      s.off("friend_presence", onPresence);
-      s.off("friend_profile", onProfile);
+      if (!--shownIn) stopWatching();
     };
-  }, [refresh]);
-
-  return { friends, requests, error, refresh };
+  }, []);
+  return { ...useSyncExternalStore(subscribeList, readList, () => NO_LIST), refresh: refreshList };
 }
+
+/** What the list last said about a friend, for the top of their chat while it's still loading. */
+export const useKnownFriend = (id: string): FriendSummary | undefined =>
+  useSyncExternalStore(subscribeList, readList, () => NO_LIST).friends?.find((f) => f.id === id);
 
 export const totalUnread = (friends: FriendSummary[] | null) => friends?.reduce((n, f) => n + f.unread, 0) ?? 0;
 

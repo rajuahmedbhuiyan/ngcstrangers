@@ -162,7 +162,7 @@ export function FriendsSheet({
           )}
 
           <div className="mt-4">
-            {error && <p className="py-4 text-center text-danger-fg">Couldn&apos;t load your friends. Try again.</p>}
+            {error && !friends && <p className="py-4 text-center text-danger-fg">Couldn&apos;t load your friends. Try again.</p>}
             {!error && !friends && <FriendSkeleton />}
             {friends?.length === 0 && (
               <div className="flex flex-col items-center py-4 text-center">
