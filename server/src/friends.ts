@@ -11,13 +11,17 @@ import { FriendCode } from "./models/FriendCode.js";
 import { FriendMessage } from "./models/FriendMessage.js";
 import { FriendRequest } from "./models/FriendRequest.js";
 import { Friendship } from "./models/Friendship.js";
+import { REPORT_REASONS, Report } from "./models/Report.js";
 import { Story } from "./models/Story.js";
 import { QUOTE_MAX, REACTIONS } from "./matchmaker.js";
 import type { Profile } from "./profile.js";
+import type { FriendNote } from "./push.js";
 import { getFile, putWebp, r2Ready, removeFiles, signedUrl } from "./r2.js";
 
 const MAX_DM_LENGTH = 1000;
 const HISTORY_LIMIT = 1000;
+/** Recent messages stored with a report. */
+const REPORT_MESSAGES = 100;
 /** What an answer to a story quotes. */
 const STORY_TEXT = "📸 Story";
 /** Friend requests one person can send in a day. */
@@ -73,7 +77,12 @@ const reactionsFor = (reactions: { by?: string | null; emoji?: string | null }[]
   Object.fromEntries((reactions ?? []).map((r) => [r.by === me ? "me" : "friend", r.emoji]));
 const otherOf = (members: string[], me: string) => members.find((m) => m !== me) ?? me;
 
-export function createFriends(io: Server, isBlocked: (a: string, b: string) => boolean) {
+export function createFriends(
+  io: Server,
+  isBlocked: (a: string, b: string) => boolean,
+  block: (blocker: string, blocked: string) => Promise<void>,
+  notify: (to: string, note: FriendNote) => Promise<void>,
+) {
   const isOnline = (clientId: string) => (io.sockets.adapter.rooms.get(userRoom(clientId))?.size ?? 0) > 0;
 
   async function membership(friendId: unknown, me: string) {
@@ -275,13 +284,18 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
   router.get("/:id", async (req, res) => {
     const me = ownerFrom(req);
     if (!me) return void res.status(400).json({ error: "Missing client id" });
-    const f = await membership(req.params.id, me);
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) return void res.status(404).json({ error: "Friend not found" });
+    // Both at once: the database can be far away. The messages only go out to a member.
+    const [f, messages] = await Promise.all([
+      membership(id, me),
+      FriendMessage.find({ friendshipId: id }, { "image.data": 0 })
+        .sort({ at: -1, _id: -1 })
+        .limit(HISTORY_LIMIT)
+        .lean(),
+    ]);
     if (!f) return void res.status(404).json({ error: "Friend not found" });
     const other = otherOf(f.members, me);
-    const messages = await FriendMessage.find({ friendshipId: f._id }, { "image.data": 0 })
-      .sort({ at: -1, _id: -1 })
-      .limit(HISTORY_LIMIT)
-      .lean();
     // Stories that were answered, for as long as they're up and this person may see them.
     const storyIds = messages.flatMap((m) => m.replyTo?.storyId ?? []);
     const upNow = storyIds.length
@@ -356,6 +370,51 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
     if (!me) return void res.status(400).json({ error: "Missing client id" });
     const f = await membership(req.params.id, me);
     if (!f) return void res.status(404).json({ error: "Friend not found" });
+    await unfriend(f);
+    res.status(204).end();
+  });
+
+  /** Ends the friendship, and they never meet again. The other person only sees that it was removed. */
+  router.post("/:id/block", async (req, res) => {
+    const me = ownerFrom(req);
+    if (!me) return void res.status(400).json({ error: "Missing client id" });
+    const f = await membership(req.params.id, me);
+    if (!f) return void res.status(404).json({ error: "Friend not found" });
+    await block(me, otherOf(f.members, me));
+    await unfriend(f);
+    res.status(204).end();
+  });
+
+  const allowReportFrom = limitPer(30, 60 * 60_000);
+  /** Stores a report with the recent messages, then blocks them. */
+  router.post("/:id/report", async (req, res) => {
+    const me = ownerFrom(req);
+    const { reason, details } = (req.body ?? {}) as Record<string, unknown>;
+    if (!me) return void res.status(400).json({ error: "Missing client id" });
+    if (!(REPORT_REASONS as readonly unknown[]).includes(reason)) return void res.status(400).json({ error: "Pick a reason" });
+    const f = await membership(req.params.id, me);
+    if (!f) return void res.status(404).json({ error: "Friend not found" });
+    if (!allowReportFrom(addressOf(req))) return void res.status(429).json({ error: "slow_down" });
+    const other = otherOf(f.members, me);
+    const recent = await FriendMessage.find({ friendshipId: f._id }, { sender: 1, text: 1, at: 1 })
+      .sort({ at: -1, _id: -1 })
+      .limit(REPORT_MESSAGES)
+      .lean();
+    await Report.create({
+      reporterId: me,
+      reportedId: other,
+      roomId: `friend:${f._id}`,
+      reason: reason as (typeof REPORT_REASONS)[number],
+      details: typeof details === "string" ? details.trim().slice(0, 500) : undefined,
+      messages: recent.reverse().map(({ sender, text, at }) => ({ from: sender === me ? "me" : "stranger", text, at })),
+    });
+    await block(me, other);
+    await unfriend(f);
+    res.status(204).end();
+  });
+
+  /** Deletes the friendship and its whole chat, for both. */
+  async function unfriend(f: { _id: mongoose.Types.ObjectId; members: string[] }) {
     const photos = await FriendMessage.find(
       { friendshipId: f._id, "image.key": { $exists: true } },
       { "image.key": 1 },
@@ -366,8 +425,7 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
       io.to(userRoom(m)).emit("friend_removed", { friendId: String(f._id) });
       io.to(userRoom(m)).emit("friends_changed");
     }
-    res.status(204).end();
-  });
+  }
 
   // ---------- sockets ----------
   const offlineTimers = new Map<string, NodeJS.Timeout>();
@@ -434,7 +492,9 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
       });
       const other = otherOf(f.members, me);
       io.to(userRoom(me)).emit("dm", { friendId: String(f._id), msg: { ...viewFor(me), tempId } });
-      if (other !== me) io.to(userRoom(other)).emit("dm", { friendId: String(f._id), msg: viewFor(other) });
+      if (other === me) return;
+      io.to(userRoom(other)).emit("dm", { friendId: String(f._id), msg: viewFor(other) });
+      void notify(other, { friendId: String(f._id), since: f.createdAt, text }); // the message is already out: nobody waits for this
     }
 
     socket.on("dm_send", async (payload: unknown) => {

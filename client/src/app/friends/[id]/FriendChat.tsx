@@ -3,27 +3,41 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AlertsSwitch } from "@/components/AlertsSwitch";
 import { ActionsBackdrop } from "@/components/chat/ActionsBackdrop";
-import { BackIcon, DotsIcon, HomeIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
+import { BackIcon, BanIcon, DotsIcon, FlagIcon, HomeIcon, MuteIcon, PencilIcon, TrashIcon } from "@/components/chat/Icons";
 import { Composer } from "@/components/chat/Composer";
 import { MessageRow, SystemNote } from "@/components/chat/MessageRow";
 import { PhotoViewer } from "@/components/chat/Photo";
+import { BlockSheet, ReportSheet } from "@/components/chat/SafetySheets";
 import { FriendAvatar } from "@/components/friends/Avatar";
+import { MessagesSkeleton } from "@/components/friends/ChatSkeleton";
 import { MenuAction, MenuPopover } from "@/components/MenuPopover";
 import { Sheet } from "@/components/Sheet";
+import { SwitchRow } from "@/components/SwitchRow";
 import { StoryViewer } from "@/components/stories/StoryViewer";
 import { failText, type ChatMessage, type Quote } from "@/lib/chat";
 import {
+  NOT_FOUND,
+  blockFriend,
+  chatOnItsWay,
   defaultFriendName,
+  forgetChat,
   getFriend,
   getFriendPhoto,
+  isFriendMuted,
+  knownChat,
   removeFriend,
+  reportFriend,
+  setFriendMuted,
   setFriendName,
+  useFriendMuted,
   useFriendNames,
+  type FriendDetail,
   type FriendMessage,
 } from "@/lib/friends";
 import { BACK, navOptions } from "@/lib/nav";
-import { notify } from "@/lib/notify";
+import { clearFriendAlert, notifyFriend } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
 import { ImageLoaderContext, rememberImage, renameImage, shrinkImage } from "@/lib/image";
 import { placeBar, type BarPlace } from "@/lib/reactionBar";
@@ -64,6 +78,20 @@ const toLine = (m: FriendMessage): ChatMessage => ({
   image: m.image,
 });
 
+/**
+ * The server's messages, plus what it didn't know yet when it was asked: ones that came in or were sent meanwhile.
+ * Keeps `key` and `fresh`, so nothing that's already on screen blinks.
+ */
+function withNewer(shown: Line[], loaded: ChatMessage[], askedAt: string): Line[] {
+  const before = new Map(shown.map((l) => [l.id, l]));
+  const ids = new Set(loaded.map((m) => m.id));
+  const last = loaded.at(-1)?.at ?? "";
+  return [
+    ...loaded.map((m) => ({ ...m, key: before.get(m.id)?.key, fresh: before.get(m.id)?.fresh })),
+    ...shown.filter((l) => !ids.has(l.id) && l.at >= (l.status === "sending" || l.status === "failed" ? askedAt : last)),
+  ];
+}
+
 let tempCounter = 0;
 const PHOTO_TEXT = "📷 Photo";
 
@@ -82,11 +110,14 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   const id = use(idPromise);
   const router = useRouter();
   const names = useFriendNames();
+  const muted = useFriendMuted(id);
   const connected = useConnected();
 
-  const [meta, setMeta] = useState<{ since: string; online: boolean } | null>(null);
-  const [messages, setMessages] = useState<Line[]>([]);
-  const [theirLastRead, setTheirLastRead] = useState<string | null>(null);
+  // Loaded ahead from the friends list, or opened before: there right away, and brought up to date below.
+  const [known] = useState(() => knownChat(id));
+  const [meta, setMeta] = useState<{ since: string; online: boolean } | null>(known ?? null);
+  const [messages, setMessages] = useState<Line[]>(() => known?.messages.map(toLine) ?? []);
+  const [theirLastRead, setTheirLastRead] = useState<string | null>(known?.theirLastRead ?? null);
   const [typing, setTyping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [removed, setRemoved] = useState(false);
@@ -97,7 +128,9 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     setDraft(readDraft(id));
   }, [id]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [sheet, setSheet] = useState<"rename" | "remove" | null>(null);
+  /** What the alerts switch in the menu has to say. */
+  const [alertNote, setAlertNote] = useState<string | null>(null);
+  const [sheet, setSheet] = useState<"rename" | "report" | "block" | "remove" | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const jumpTo = (msgId: string) => {
@@ -130,20 +163,34 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     nameRef.current = name;
   }, [name]);
 
-  const load = useCallback(() => {
-    getFriend(id)
-      .then((d) => {
-        setMeta({ since: d.since, online: d.online });
-        setMessages(d.messages.map(toLine));
-        setTheirLastRead(d.theirLastRead);
-        setError(null);
-      })
-      .catch((e: Error) => setError(e.message));
+  const show = useCallback((d: FriendDetail, askedAt: string) => {
+    setMeta({ since: d.since, online: d.online });
+    setMessages((prev) => withNewer(prev, d.messages.map(toLine), askedAt));
+    setTheirLastRead(d.theirLastRead);
+    setError(null);
+  }, []);
+
+  const friendGone = useCallback(() => {
+    forgetChat(id);
+    setRemoved(true);
+    setReplyTo(null);
+    setActive(null);
   }, [id]);
+
+  const load = useCallback(() => {
+    const askedAt = new Date().toISOString();
+    return getFriend(id)
+      .then((d) => show(d, askedAt))
+      .catch((e: Error) => {
+        if (e.message === NOT_FOUND) friendGone();
+        setError(e.message);
+      });
+  }, [id, show, friendGone]);
 
   /** Tell the friend we've read up to their latest message (only while visible). */
   const markRead = useCallback(() => {
     if (document.visibilityState !== "visible") return;
+    void clearFriendAlert(id);
     const last = messagesRef.current.findLast((m) => m.from === "stranger");
     if (last && last.id !== lastReadSent.current) {
       lastReadSent.current = last.id;
@@ -157,7 +204,11 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
   }, [messages, markRead]);
 
   useEffect(() => {
-    load();
+    // Opened while it was still loading ahead: show that one, unless the newer one wins.
+    const openedAt = new Date().toISOString();
+    let settled = false;
+    chatOnItsWay(id)?.then((d) => d && !settled && show(d, openedAt));
+    void load().finally(() => (settled = true));
     const socket = getSocket();
 
     const onDm = ({ friendId, msg }: { friendId: string; msg: Incoming }) => {
@@ -166,7 +217,8 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
       if (tempId && m.image) renameImage(tempId, m.id);
       const line: Line = { ...toLine(m), fresh: true };
       setMessages((prev) => {
-        if (prev.some((x) => x.id === line.id)) return prev;
+        // Already loaded with the rest: only its "Sending…" copy has to go.
+        if (prev.some((x) => x.id === line.id)) return tempId ? prev.filter((x) => x.id !== tempId) : prev;
         const i = tempId ? prev.findIndex((x) => x.id === tempId) : -1;
         if (i === -1) return [...prev, line];
         const next = prev.slice();
@@ -175,8 +227,10 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
       });
       if (m.from === "friend") {
         setTyping(false);
-        if (getPrefs().sound) playSound("message");
-        notify(`${nameRef.current}: ${m.text.slice(0, 120)}`);
+        if (!isFriendMuted(id)) {
+          if (getPrefs().sound) playSound("message");
+          notifyFriend(`${nameRef.current}: ${m.text.slice(0, 120)}`);
+        }
       }
     };
     const onFailed = ({ friendId, tempId, reason }: { friendId: string; tempId: string; reason: string }) => {
@@ -196,10 +250,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
       if (friendId === id) setMeta((m) => (m ? { ...m, online } : m));
     };
     const onRemoved = ({ friendId }: { friendId: string }) => {
-      if (friendId !== id) return;
-      setRemoved(true);
-      setReplyTo(null);
-      setActive(null);
+      if (friendId === id) friendGone();
     };
     const onReaction = (r: { friendId: string; messageId: string; reactions: FriendMessage["reactions"] }) => {
       if (r.friendId === id)
@@ -222,6 +273,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     window.addEventListener("focus", markRead);
     const stopAudioWake = keepAudioUnlocked();
     return () => {
+      settled = true;
       socket.off("dm", onDm);
       socket.off("dm_failed", onFailed);
       socket.off("dm_reaction", onReaction);
@@ -238,7 +290,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
       clearTimeout(typingTimer.current);
       clearTimeout(theirTypingTimer.current);
     };
-  }, [id, load, markRead]);
+  }, [id, load, show, friendGone, markRead]);
 
   // Keep the newest message in view unless the user scrolled up.
   const count = messages.length;
@@ -413,11 +465,18 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [active, replyTo, menuOpen, sheet]);
 
+  /** After removing, blocking or reporting: nothing of this friend stays behind. */
+  const goodbye = () => {
+    writeDraft(id, "");
+    setFriendMuted(id, false);
+    forgetChat(id);
+    router.push("/", navOptions("/"));
+  };
+
   const confirmRemove = async () => {
     try {
       await removeFriend(id);
-      writeDraft(id, "");
-      router.push("/", navOptions("/"));
+      goodbye();
     } catch {
       setError("Couldn't remove this friend. Try again.");
       setSheet(null);
@@ -473,14 +532,23 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
               <span
                 className={`block text-sm ${!connected ? "text-warn-fg" : typing ? "text-accent-fg" : meta?.online ? "text-ok-fg" : "text-muted"}`}
               >
-                {meta ? status : "…"}
+                {meta || error ? (
+                  status
+                ) : (
+                  <span className="flex h-5 items-center">
+                    <span className="h-3 w-14 animate-pulse rounded-full bg-fg/10" />
+                  </span>
+                )}
               </span>
             </span>
           </button>
           <div className="relative">
             <button
               type="button"
-              onClick={() => setMenuOpen((o) => !o)}
+              onClick={() => {
+                setAlertNote(null);
+                setMenuOpen((o) => !o);
+              }}
               aria-label="Menu"
               aria-expanded={menuOpen}
               className={`flex size-10 items-center justify-center rounded-full text-fg-2 transition hover:bg-fg/5 ${
@@ -501,11 +569,33 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
                 </MenuAction>
               )}
               {!removed && (
-                <MenuAction className="text-danger-fg" onSelect={() => setSheet("remove")}>
-                  <TrashIcon /> Remove friend
-                </MenuAction>
+                <>
+                  <AlertsSwitch note="Even with site closed" onNotice={setAlertNote} />
+                  {alertNote && (
+                    <p role="status" className="px-3.5 pb-2 text-[13px] text-accent-fg [animation:fade-in_200ms]">
+                      {alertNote}
+                    </p>
+                  )}
+                  <SwitchRow
+                    icon={MuteIcon}
+                    label="Mute"
+                    note="Only this friend"
+                    on={muted}
+                    onClick={() => setFriendMuted(id, !muted)}
+                  />
+                  <div className="mx-3 my-1.5 h-px bg-line-strong" />
+                  <MenuAction className="text-danger-fg" onSelect={() => setSheet("report")}>
+                    <FlagIcon /> Report friend
+                  </MenuAction>
+                  <MenuAction className="text-danger-fg" onSelect={() => setSheet("block")}>
+                    <BanIcon /> Block friend
+                  </MenuAction>
+                  <MenuAction className="text-danger-fg" onSelect={() => setSheet("remove")}>
+                    <TrashIcon /> Remove friend
+                  </MenuAction>
+                  <div className="mx-3 my-1.5 h-px bg-line-strong" />
+                </>
               )}
-              {!removed && <div className="mx-3 my-1.5 h-px bg-line-strong" />}
               <MenuAction onSelect={() => router.push("/", navOptions("/"))}>
                 <HomeIcon className="size-5 text-muted" /> Home
               </MenuAction>
@@ -524,7 +614,7 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
               </Link>
             </div>
           ) : !meta ? (
-            <p className="py-10 text-center text-muted">Loading…</p>
+            <MessagesSkeleton />
           ) : (
             <>
               <SystemNote>
@@ -664,6 +754,40 @@ function FriendChatView({ id: idPromise }: { id: Promise<string> }) {
             </>
           )}
         </Sheet>
+      )}
+
+      {sheet === "report" && (
+        <ReportSheet
+          title={`Report ${name}`}
+          note="This also blocks them and removes this chat for both of you. Recent messages are included so we can review."
+          onClose={() => setSheet(null)}
+          onSubmit={async (reason, details) => {
+            try {
+              await reportFriend(id, reason, details);
+            } catch {
+              return "Could not send report. Try again.";
+            }
+            goodbye();
+            return null;
+          }}
+        />
+      )}
+
+      {sheet === "block" && (
+        <BlockSheet
+          who={name}
+          note="This removes them and this chat for both of you, and you won't be matched again. They won't be told they were blocked."
+          onClose={() => setSheet(null)}
+          onConfirm={async () => {
+            try {
+              await blockFriend(id);
+            } catch {
+              return "Could not block them. Try again.";
+            }
+            goodbye();
+            return null;
+          }}
+        />
       )}
 
       {sheet === "remove" && (

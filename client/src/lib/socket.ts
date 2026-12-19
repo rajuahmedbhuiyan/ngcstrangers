@@ -12,22 +12,43 @@ let onlineCount: number | null = null;
 const onlineListeners = new Set<() => void>();
 const connectionListeners = new Set<() => void>();
 
+/**
+ * Nobody is looking at this tab, so friends' messages come as notifications. On a computer a window can be in view while
+ * its owner works in another one: that counts too. Phones show one thing at a time (and don't all report focus).
+ */
+const isAway = () =>
+  document.visibilityState === "hidden" || (matchMedia("(pointer: fine)").matches && !document.hasFocus());
+
 /** One shared connection for the whole app (kept alive across page navigations). */
 export function getSocket(): Socket {
   if (!socket) {
+    let toldAway: boolean | undefined;
+    /** Only when it changed. While disconnected, `auth` below tells it. */
+    const tellAway = () => {
+      if (socket?.connected && toldAway !== isAway()) socket.emit("hidden", (toldAway = isAway()));
+    };
     socket = io(SERVER_URL, {
       // A function, so every reconnect sends the current word-filter setting too.
       // canCheck: we answer the server's "still searching?" before it pairs us (see the chat page).
       auth: (cb) =>
-        cb({ clientId: getClientId(), filterOff: getPrefs().filterOff, profile: publicProfile(), canCheck: true }),
+        cb({
+          clientId: getClientId(),
+          filterOff: getPrefs().filterOff,
+          profile: publicProfile(),
+          canCheck: true,
+          hidden: (toldAway = isAway()),
+        }),
       transports: ["websocket", "polling"],
       timeout: 8000, // give up on a stuck attempt sooner than the default 20s
     });
     // Back online (wifi found, phone unlocked): don't wait for the next scheduled retry.
     window.addEventListener("online", reconnectNow);
     document.addEventListener("visibilitychange", () => {
+      tellAway();
       if (document.visibilityState === "visible") reconnectNow();
     });
+    window.addEventListener("focus", tellAway);
+    window.addEventListener("blur", tellAway);
     // A changed profile reaches the stranger right away (and goes with every reconnect via auth above).
     onProfileChange(() => socket?.emit("profile", publicProfile()));
     const connectionChanged = () => connectionListeners.forEach((l) => l());

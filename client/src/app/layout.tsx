@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Noto_Sans_Bengali } from "next/font/google";
 import { Suspense } from "react";
 import { Analytics } from "@/components/Analytics";
+import { PushSetup } from "@/components/PushSetup";
 import { GA_ID, SITE_URL } from "@/lib/config";
 import "./globals.css";
 
@@ -83,6 +84,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       </head>
       <body className="flex min-h-full flex-col font-sans">
         {children}
+        <PushSetup />
         {GA_ID && (
           <Suspense>
             <Analytics id={GA_ID} />

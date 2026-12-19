@@ -93,17 +93,25 @@ export function ReportSheet({
   );
 }
 
-export function BlockSheet({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => Promise<string | null> }) {
+export function BlockSheet({
+  onClose,
+  onConfirm,
+  who = "this stranger",
+  note = "This ends the chat and you won't be matched with them again. They won't be told they were blocked.",
+}: {
+  who?: string;
+  note?: string;
+  onClose: () => void;
+  onConfirm: () => Promise<string | null>;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
-    <Sheet onClose={onClose} label="Block stranger">
+    <Sheet onClose={onClose} label={`Block ${who}`}>
       {(close) => (
         <>
-          <h2 className="text-lg font-semibold">Block this stranger?</h2>
-          <p className="mt-1 text-sm text-muted">
-            This ends the chat and you won&apos;t be matched with them again. They won&apos;t be told they were blocked.
-          </p>
+          <h2 className="text-lg font-semibold">Block {who}?</h2>
+          <p className="mt-1 text-sm text-muted">{note}</p>
           {error && <p className="mt-2 text-sm text-danger-fg">{error}</p>}
           <div className="mt-5 grid grid-cols-2 gap-2">
             <button

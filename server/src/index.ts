@@ -30,6 +30,7 @@ import { isAbusive } from "./moderation/filter.js";
 import { abusiveBlock, trackFilterSetting } from "./moderation/optOut.js";
 import { trackPhotos } from "./photos.js";
 import { trackProfile } from "./profile.js";
+import { createPush } from "./push.js";
 import { createStories } from "./stories.js";
 import { PHOTO_TEXT, readImage } from "./images.js";
 import { Matchmaker, type StoredRoom } from "./matchmaker.js";
@@ -61,7 +62,8 @@ app.use((_req, res, next) => {
   res.set("X-Content-Type-Options", "nosniff");
   next();
 });
-app.use(cors({ origin: CLIENT_ORIGINS }));
+// maxAge: browsers ask permission before each request from another site. Once per address is enough for two hours.
+app.use(cors({ origin: CLIENT_ORIGINS, maxAge: 7200 }));
 app.use(limitRequests);
 app.use(express.json({ limit: "20kb" }));
 
@@ -74,8 +76,15 @@ const io = new Server(server, {
   maxHttpBufferSize: 300 * 1024, // the biggest thing sent live is a photo of 200 KB
 });
 countConnections(io);
-const friends = createFriends(io, (a, b) => matchmaker.isBlocked(a, b));
+const push = createPush(io, userRoom);
+app.use("/api/push", push.router);
+const friends = createFriends(io, (a, b) => matchmaker.isBlocked(a, b), block, push.notify);
 const matchmaker = new Matchmaker(io, friends, (entry) => journal?.add(entry));
+/** These two never meet again: at once here, and after a restart once it's saved. */
+async function block(blockerId: string, blockedId: string) {
+  matchmaker.addBlock(blockerId, blockedId);
+  await Block.updateOne({ blockerId, blockedId }, { $setOnInsert: { blockerId, blockedId } }, { upsert: true });
+}
 /** Saves every chat to the database in the background. Opened once the port is ours, so no other server shares its files. */
 let journal: Journal | null = null;
 let journalOpened = () => {};
@@ -229,6 +238,7 @@ io.on("connection", (socket) => {
   let windowStart = Date.now();
   let sentInWindow = 0;
 
+  push.attach(socket);
   friends.attach(socket);
   stories.attach(socket);
   trackFilterSetting(socket);
@@ -316,14 +326,9 @@ io.on("connection", (socket) => {
     const reply = typeof ack === "function" ? (ack as (r: unknown) => void) : () => {};
     const info = matchmaker.partnerInfo(socket.id);
     if (!info) return reply({ ok: false, error: "No stranger to block" });
-    matchmaker.addBlock(info.myClientId, info.partnerClientId);
+    block(info.myClientId, info.partnerClientId).catch((err) => console.error("block save failed", err));
     matchmaker.leave(socket.id);
     reply({ ok: true });
-    Block.updateOne(
-      { blockerId: info.myClientId, blockedId: info.partnerClientId },
-      { $setOnInsert: { blockerId: info.myClientId, blockedId: info.partnerClientId } },
-      { upsert: true },
-    ).catch((err) => console.error("block save failed", err));
   });
 
   // Report: store it with recent messages as evidence, then block + end the chat.
@@ -349,13 +354,8 @@ io.on("connection", (socket) => {
       console.error("report save failed", err);
       return reply({ ok: false, error: "Could not send report. Try again." });
     }
-    matchmaker.addBlock(info.myClientId, info.partnerClientId);
+    block(info.myClientId, info.partnerClientId).catch((err) => console.error("block save failed", err));
     matchmaker.leave(socket.id);
-    Block.updateOne(
-      { blockerId: info.myClientId, blockedId: info.partnerClientId },
-      { $setOnInsert: { blockerId: info.myClientId, blockedId: info.partnerClientId } },
-      { upsert: true },
-    ).catch((err) => console.error("block save failed", err));
     reply({ ok: true });
   });
 

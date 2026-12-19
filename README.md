@@ -43,6 +43,11 @@ To test, open two browser windows (one normal, one private/incognito) and press 
 - **Friends:** send a friend request from the ⋮ menu anytime, or use the "Stay in touch" card suggested after both people
   send 10 messages (`FRIEND_MIN_MESSAGES`). If both say yes they become friends, and their chat so far (and the rest of it)
   is kept in the friend chat at `/friends/:id`, which also has replies, reactions, online status, typing and Seen.
+  Its ⋮ menu: rename, mute (this browser only), report, block and remove. Reporting also blocks; all three delete the chat for both.
+- **Notifications:** with "Message alerts" on (chat menu, friend menu or Customize), friends' messages arrive even when the site is closed (web push), for friends
+  who aren't muted and only while they aren't using the site anywhere (on a computer, a window they're not working in doesn't count). `client/public/sw.js` shows them and is only installed for people who turn
+  alerts on; the names shown never leave the browser. On iPhone the site must be added to the Home Screen first. Browsers
+  that get them are in `pushdevices`. Needs the `VAPID_` variables (see Deploy).
 - **Stories** (top of the home page): a photo or a video for friends, everyone or only yourself, gone after 24 hours. Friends'
   stories come first, then strangers' in a random order that's new on every visit, 15 people at a time as the row or the
   viewer is scrolled. Only the tiles near the screen are in the page (`StoryTray.tsx`). Anyone can hide a person's stories or report one (3 reports hide it from everyone).
@@ -94,6 +99,7 @@ is wiped after a crash, up to about a second of messages (or the length of a dat
   rate-limited). Set `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_PUBLIC_URL`; see
   `server/.env.example`. Without them, profile photos are off and friends' photos are kept in MongoDB.
   Friends' photos are only ever sent through the server, to the two friends: their address in the bucket stays secret.
+- Notifications while the site is closed need `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`; see `server/.env.example`.
 - Keep it at one instance: waiting people are matched in memory.
 - Limits against spam are in `src/limits.ts`: per person, and per internet address (from Cloudflare's `CF-Connecting-IP`, as ids
   are free to make up). Those per address are high, because a whole campus can share one.

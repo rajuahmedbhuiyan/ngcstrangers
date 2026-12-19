@@ -1,13 +1,15 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CloseIcon, NextIcon, PeopleIcon, PersonPlusIcon } from "@/components/chat/Icons";
 import { Sheet } from "@/components/Sheet";
 import {
   type FriendRequest,
+  type FriendSummary,
   answerRequest,
   defaultFriendName,
+  loadAhead,
   nameFriendIfUnnamed,
   useFriendNames,
   useFriends,
@@ -18,6 +20,9 @@ import { FriendAvatar } from "./Avatar";
 import { BackupCode } from "./BackupCode";
 import { FriendId } from "./FriendId";
 import { UnreadBadge } from "./UnreadBadge";
+
+/** The friends on top are the ones most likely opened: their chats load as soon as the list is here. */
+const LOAD_AHEAD = 6;
 
 /** Stand-in row while friends load, laid out like a real one. */
 function FriendSkeleton() {
@@ -105,6 +110,17 @@ export function FriendsSheet({
   const { friends, requests, error, refresh } = useFriends();
   const names = useFriendNames();
 
+  /** Loads a friend's page and chat before they're opened. */
+  const getReady = useCallback(
+    (f: FriendSummary) => {
+      router.prefetch(`/friends/${f.id}`, { kind: "full" }); // without this only the skeleton
+      loadAhead(f);
+    },
+    [router],
+  );
+  // The others get ready when a finger or the mouse is on them.
+  useEffect(() => friends?.slice(0, LOAD_AHEAD).forEach(getReady), [friends, getReady]);
+
   return (
     <Sheet onClose={onClose} label="Your friends">
       {(close) => (
@@ -167,6 +183,8 @@ export function FriendsSheet({
                     <li key={f.id}>
                       <button
                         type="button"
+                        onPointerEnter={() => getReady(f)}
+                        onFocus={() => getReady(f)}
                         onClick={() => {
                           const href = `/friends/${f.id}`;
                           if (onNavigate) {

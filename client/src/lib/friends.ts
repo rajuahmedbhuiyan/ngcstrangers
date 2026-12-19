@@ -48,12 +48,14 @@ export interface FriendRequest {
   at: string;
 }
 
+export const NOT_FOUND = "Friend not found";
+
 async function request<T>(path: string, init?: RequestInit, clientId?: string): Promise<T> {
   const res = await fetch(`${SERVER_URL}${path}`, {
     ...init,
     headers: { "x-client-id": clientId ?? getClientId(), ...init?.headers },
   });
-  if (!res.ok) throw new Error(res.status === 404 ? "Friend not found" : `Request failed (${res.status})`);
+  if (!res.ok) throw new Error(res.status === 404 ? NOT_FOUND : `Request failed (${res.status})`);
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
@@ -73,7 +75,32 @@ export async function addByCode(code: string): Promise<{ friendId: string | null
   if (!res.ok) throw new Error(answer.error);
   return answer;
 }
-export const getFriend = (id: string) => request<FriendDetail>(`/api/friends/${encodeURIComponent(id)}`);
+
+// ---------- friend chats, kept in memory so they open at once ----------
+
+const chats = new Map<string, FriendDetail>();
+const onTheirWay = new Map<string, Promise<FriendDetail | null>>();
+
+export async function getFriend(id: string): Promise<FriendDetail> {
+  const chat = await request<FriendDetail>(`/api/friends/${encodeURIComponent(id)}`);
+  chats.set(id, chat);
+  return chat;
+}
+/** The chat as it was loaded last. Show it, then ask for it again: there may be something new. */
+export const knownChat = (id: string) => chats.get(id);
+/** The chat that `loadAhead` is still loading. Null if that failed. */
+export const chatOnItsWay = (id: string) => onTheirWay.get(id);
+export const forgetChat = (id: string) => chats.delete(id);
+/** Loads a chat before it's opened, unless the newest one is here already. */
+export function loadAhead({ id, lastMessage }: FriendSummary) {
+  const known = chats.get(id);
+  if (onTheirWay.has(id) || (known && known.messages.at(-1)?.at === lastMessage?.at)) return;
+  const chat = getFriend(id)
+    .catch(() => null) // opening it asks again
+    .finally(() => onTheirWay.delete(id));
+  onTheirWay.set(id, chat);
+}
+
 /** A photo from a friend chat (stored on the server with the chat). */
 export async function getFriendPhoto(friendId: string, messageId: string): Promise<Blob | null> {
   const load = async (cache: RequestCache) => {
@@ -92,6 +119,15 @@ export async function getFriendPhoto(friendId: string, messageId: string): Promi
   return fresh?.size ? fresh : null;
 }
 export const removeFriend = (id: string) => request<void>(`/api/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** Both also end the friendship. They aren't told why. */
+export const blockFriend = (id: string) =>
+  request<void>(`/api/friends/${encodeURIComponent(id)}/block`, { method: "POST" });
+export const reportFriend = (id: string, reason: string, details: string) =>
+  request<void>(`/api/friends/${encodeURIComponent(id)}/report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason, details }),
+  });
 export const identitySummary = (clientId: string) =>
   request<{ friends: number; savedChats: number }>("/api/me", undefined, clientId);
 
@@ -145,7 +181,7 @@ const nameListeners = new Set<() => void>();
 let namesCache: Record<string, string> | null = null;
 const EMPTY: Record<string, string> = {};
 
-function readNames(): Record<string, string> {
+export function readNames(): Record<string, string> {
   if (namesCache) return namesCache;
   try {
     namesCache = JSON.parse(localStorage.getItem(NAMES_KEY) ?? "{}");
@@ -178,6 +214,50 @@ export function useFriendNames(): Record<string, string> {
     readNames,
     () => EMPTY,
   );
+}
+
+// ---------- muted friends (this device only) ----------
+
+const MUTED_KEY = "ngc_muted_friends";
+const mutedListeners = new Set<() => void>();
+let mutedCache: string[] | null = null;
+
+function readMuted(): string[] {
+  if (mutedCache) return mutedCache;
+  try {
+    mutedCache = JSON.parse(localStorage.getItem(MUTED_KEY) ?? "[]");
+  } catch {
+    mutedCache = [];
+  }
+  return mutedCache!;
+}
+
+export const isFriendMuted = (id: string) => readMuted().includes(id);
+export const mutedFriends = () => readMuted();
+
+/** No sound or alert for this friend's messages. They still come in and count as unread. */
+export function setFriendMuted(id: string, muted: boolean) {
+  const others = readMuted().filter((x) => x !== id);
+  mutedCache = muted ? [...others, id] : others;
+  localStorage.setItem(MUTED_KEY, JSON.stringify(mutedCache));
+  mutedListeners.forEach((l) => l());
+}
+
+export function useFriendMuted(id: string): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      mutedListeners.add(l);
+      return () => mutedListeners.delete(l);
+    },
+    () => isFriendMuted(id),
+    () => false,
+  );
+}
+
+/** Calls back when a friend is named, muted or unmuted. */
+export function onFriendPrefs(listener: () => void) {
+  nameListeners.add(listener);
+  mutedListeners.add(listener);
 }
 
 export function defaultFriendName(since: string) {
