@@ -1,3 +1,8 @@
+import { limitPer } from "./limits.js";
+
+/** So nobody can fill the inbox, or use up what Resend allows in a day. The rest are only in the database. */
+const allowEmail = limitPer(50, 24 * 60 * 60_000);
+
 /**
  * Emails a "Report to developer" through Resend (https://resend.com). Needs RESEND_API_KEY and DEVELOPER_EMAIL;
  * without them nothing is sent. The report is already saved by then, so a failed email loses nothing.
@@ -5,7 +10,7 @@
 export async function emailDeveloper(message: string, contact: string) {
   const key = process.env.RESEND_API_KEY?.trim();
   const to = process.env.DEVELOPER_EMAIL?.trim();
-  if (!key || !to) return;
+  if (!key || !to || !allowEmail("all")) return;
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",

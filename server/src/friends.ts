@@ -6,6 +6,7 @@ import { PHOTO_TEXT, asWebp, readImage, type Image } from "./images.js";
 import { isAbusive } from "./moderation/filter.js";
 import { abusiveBlock } from "./moderation/optOut.js";
 import { ownerFrom, rateLimiter } from "./auth.js";
+import { addressOf, limitPer } from "./limits.js";
 import { FriendCode } from "./models/FriendCode.js";
 import { FriendMessage } from "./models/FriendMessage.js";
 import { FriendRequest } from "./models/FriendRequest.js";
@@ -24,8 +25,6 @@ const ASKS_A_DAY = 30;
 /** Friend IDs: no letters or digits that look alike. */
 const CODE_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const CODE_LENGTH = 6;
-/** Friend IDs one person can try in a minute. */
-const TRIES_A_MINUTE = 10;
 const OFFLINE_DELAY_MS = 4000; // a reload shouldn't flash "offline"
 
 /** A message from a stranger chat, with people identified by client id. */
@@ -144,8 +143,9 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
     throw new Error("no free friend ID found");
   }
 
-  const tries = new Map<string, number>();
-  setInterval(() => tries.clear(), 60_000).unref();
+  /** Friend IDs tried: too few to find someone by guessing. */
+  const allowTry = limitPer(10, 60_000);
+  const allowTryFrom = limitPer(100, 60_000);
 
   // ---------- friend requests ----------
 
@@ -227,9 +227,7 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
     const me = ownerFrom(req);
     const { code } = (req.body ?? {}) as Record<string, unknown>;
     if (!me || typeof code !== "string") return void res.status(400).json({ error: "bad_code" });
-    const tried = (tries.get(me) ?? 0) + 1;
-    tries.set(me, tried);
-    if (tried > TRIES_A_MINUTE) return void res.status(429).json({ error: "slow_down" });
+    if (!allowTry(me) || !allowTryFrom(addressOf(req))) return void res.status(429).json({ error: "slow_down" });
     const clean = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
     const them = clean.length === CODE_LENGTH ? await FriendCode.findOne({ code: clean }).lean() : null;
     if (!them || isBlocked(me, them.owner)) return void res.status(404).json({ error: "not_found" });
@@ -374,6 +372,9 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
   // ---------- sockets ----------
   const offlineTimers = new Map<string, NodeJS.Timeout>();
 
+  const allowSend = limitPer(10, 3000);
+  const allowImage = limitPer(5, 10_000);
+
   function attach(socket: Socket) {
     const me = socket.data.clientId as string;
     const wasOnline = isOnline(me);
@@ -393,8 +394,6 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
         }, OFFLINE_DELAY_MS),
       );
     });
-
-    const allowSend = rateLimiter(8, 3000);
 
     type Friendship = NonNullable<Awaited<ReturnType<typeof membership>>>;
 
@@ -445,7 +444,7 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
       if (typeof rawText !== "string") return;
       const text = rawText.trim().slice(0, MAX_DM_LENGTH);
       if (!text) return fail("empty");
-      if (!allowSend()) return fail("rate_limited");
+      if (!allowSend(me)) return fail("rate_limited");
       const f = await membership(friendId, me);
       if (!f) return fail("not_friends");
       if (isAbusive(text)) {
@@ -465,8 +464,6 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
       await deliver(f, text, tempId, null, undefined, { sender: owner, storyId: String(s._id), thumb });
     });
 
-    const allowImage = rateLimiter(4, 10_000);
-
     /** A photo for a friend: turned into WebP and stored in R2. */
     socket.on("dm_image", async (payload: unknown) => {
       const { friendId, tempId: rawTempId, replyTo: replyToId, ...raw } = (payload ?? {}) as Record<string, unknown>;
@@ -474,7 +471,7 @@ export function createFriends(io: Server, isBlocked: (a: string, b: string) => b
       const fail = (reason: string) => socket.emit("dm_failed", { friendId, tempId, reason });
       const image = readImage(raw);
       if (typeof image === "string") return fail(image);
-      if (!allowImage()) return fail("rate_limited");
+      if (!allowImage(me)) return fail("rate_limited");
       try {
         if (!(await membership(friendId, me))) return fail("not_friends");
         const webp = await asWebp(image).catch(() => null);

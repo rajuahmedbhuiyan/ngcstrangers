@@ -15,8 +15,17 @@ import { Journal } from "./archive/journal.js";
 import { closeInterrupted, writeEntries } from "./archive/store.js";
 import { CLIENT_ID_RE, ownerFrom, rateLimiter } from "./auth.js";
 import { emailDeveloper } from "./emailDeveloper.js";
-import { createFriends } from "./friends.js";
+import { createFriends, userRoom } from "./friends.js";
 import { keepAwake } from "./keepAwake.js";
+import {
+  addressOf,
+  admitConnection,
+  countConnections,
+  limitEvents,
+  limitPer,
+  limitRequests,
+  tooManyTabs,
+} from "./limits.js";
 import { isAbusive } from "./moderation/filter.js";
 import { abusiveBlock, trackFilterSetting } from "./moderation/optOut.js";
 import { trackPhotos } from "./photos.js";
@@ -47,11 +56,24 @@ const MAX_MESSAGE_LENGTH = 1000;
 const DEV_REPORTS_A_DAY = 10;
 
 const app = express();
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.set("X-Content-Type-Options", "nosniff");
+  next();
+});
 app.use(cors({ origin: CLIENT_ORIGINS }));
-app.use(express.json());
+app.use(limitRequests);
+app.use(express.json({ limit: "20kb" }));
 
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: CLIENT_ORIGINS } });
+/** A whole request, story included, must be in by then: nobody can keep one open by sending it very slowly. */
+server.requestTimeout = 4 * 60_000;
+const io = new Server(server, {
+  cors: { origin: CLIENT_ORIGINS },
+  allowRequest: admitConnection,
+  maxHttpBufferSize: 300 * 1024, // the biggest thing sent live is a photo of 200 KB
+});
+countConnections(io);
 const friends = createFriends(io, (a, b) => matchmaker.isBlocked(a, b));
 const matchmaker = new Matchmaker(io, friends, (entry) => journal?.add(entry));
 /** Saves every chat to the database in the background. Opened once the port is ours, so no other server shares its files. */
@@ -64,7 +86,7 @@ app.use("/api/stories", stories.router);
 
 // ---------- REST: messages to the developer ----------
 
-const allowDevReport = rateLimiter(60, 10 * 60_000); // from everyone together
+const allowDevReport = limitPer(20, 10 * 60_000);
 app.post("/api/developer-reports", async (req, res) => {
   const owner = ownerFrom(req);
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -75,7 +97,7 @@ app.post("/api/developer-reports", async (req, res) => {
   }
   if (contact && !isContact(contact)) return void res.status(400).json({ error: "bad_contact" });
   const at = { $gt: new Date(Date.now() - 24 * 60 * 60_000) };
-  if ((await DeveloperReport.countDocuments({ owner, at })) >= DEV_REPORTS_A_DAY || !allowDevReport()) {
+  if ((await DeveloperReport.countDocuments({ owner, at })) >= DEV_REPORTS_A_DAY || !allowDevReport(addressOf(req))) {
     return void res.status(429).json({ error: "too_many" });
   }
   await DeveloperReport.create({ owner, message, contact: contact || undefined });
@@ -140,6 +162,14 @@ app.delete("/api/chats/:id", async (req, res) => {
   res.status(result.deletedCount ? 204 : 404).end();
 });
 
+/** Anything that went wrong above. Says nothing about how the server works inside. */
+app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) console.error("request failed", err);
+  res.status(status).json({ error: status === 500 ? "server" : "bad_request" });
+});
+
 // ---------- Socket.IO: presence, matching, chat ----------
 
 let onlineBroadcastTimer: NodeJS.Timeout | null = null;
@@ -184,12 +214,14 @@ io.use((socket, next) => {
     return next(new Error("invalid client id"));
   }
   socket.data.clientId = clientId.toLowerCase();
+  if (tooManyTabs(io, userRoom(socket.data.clientId))) return next(new Error("too many tabs"));
   // Newer clients answer "still searching?" before being paired.
   socket.data.canCheck = socket.handshake.auth?.canCheck === true;
   next();
 });
 
 io.on("connection", (socket) => {
+  limitEvents(socket);
   trackOnline(socket);
   socket.emit("online", online.size);
 
@@ -369,6 +401,9 @@ function bringBack(token: string): Promise<unknown> {
   );
   return bringingBack;
 }
+
+/** A database problem in the middle of something: say so, and keep everyone's chats going. */
+process.on("unhandledRejection", (err) => console.error("Unexpected problem:", err));
 
 let stopping = false;
 async function stop() {

@@ -3,6 +3,8 @@ import sharp from "sharp";
 /** Photos in chats. The browser shrinks them before sending, so they arrive small (under IMAGE_MAX). */
 
 export const IMAGE_MAX = 200 * 1024;
+/** Browsers shrink photos to 1600 px. A tiny file can claim to be huge, and opening it would use up all memory. */
+export const MAX_PIXELS = 2048 * 2048;
 /** What a photo message says wherever only text fits: saved chats, reports, quotes, friend list previews. */
 export const PHOTO_TEXT = "📷 Photo";
 
@@ -41,7 +43,7 @@ export function readImage(raw: unknown): Image | "too_big" | "bad_image" {
  * One that's already WebP is kept as it is, so it doesn't lose quality twice. Fails if it isn't really a photo.
  */
 export async function asWebp(image: Image): Promise<Image> {
-  const photo = sharp(image.data, { limitInputPixels: 4096 * 4096 });
+  const photo = sharp(image.data, { limitInputPixels: MAX_PIXELS });
   if (image.type === "image/webp") {
     const { width, height } = await photo.metadata();
     return { ...image, w: width, h: height };

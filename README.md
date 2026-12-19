@@ -95,6 +95,8 @@ is wiped after a crash, up to about a second of messages (or the length of a dat
   `server/.env.example`. Without them, profile photos are off and friends' photos are kept in MongoDB.
   Friends' photos are only ever sent through the server, to the two friends: their address in the bucket stays secret.
 - Keep it at one instance: waiting people are matched in memory.
+- Limits against spam are in `src/limits.ts`: per person, and per internet address (from Cloudflare's `CF-Connecting-IP`, as ids
+  are free to make up). Those per address are high, because a whole campus can share one.
 - It pings itself every 12 minutes so the free plan doesn't put it to sleep (`src/keepAwake.ts`, only active on Render).
 
 **Client (Vercel):** https://ngcstrangers.vercel.app. Root Directory `client`. Production builds use the Render server above; set `NEXT_PUBLIC_SERVER_URL` to

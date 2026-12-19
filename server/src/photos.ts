@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import sharp from "sharp";
 import type { Socket } from "socket.io";
 import { rateLimiter } from "./auth.js";
-import { readImage } from "./images.js";
+import { MAX_PIXELS, readImage } from "./images.js";
+import { addressOf, limitPer } from "./limits.js";
 import { publicUrl, putWebp, r2Ready, removeFiles } from "./r2.js";
 
 /**
@@ -45,25 +46,26 @@ export function ownPhotoUrl(url: unknown, clientId: string): string | null {
  * also drops hidden details like the place it was taken, and refuses files that only look like a photo.
  */
 export const toWebp = (data: Buffer) =>
-  sharp(data, { limitInputPixels: 4096 * 4096 })
+  sharp(data, { limitInputPixels: MAX_PIXELS })
     .rotate() // as the camera was held
     .resize(SIDE, SIDE, { fit: "cover", withoutEnlargement: true })
     .webp({ quality: 82 })
     .toBuffer();
 
 /** Everyone together, so made-up browser ids can't fill the bucket. */
-const allowAnyone = rateLimiter(120, 10 * 60_000);
+const allowAnyone = rateLimiter(300, 10 * 60_000);
+const allowPerson = limitPer(6, 10 * 60_000);
+const allowAddress = limitPer(60, 10 * 60_000);
 
 export function trackPhotos(socket: Socket) {
   const clientId = socket.data.clientId as string;
-  const allow = rateLimiter(6, 10 * 60_000);
 
   socket.on("set_photo", async (raw: unknown, ack: unknown) => {
     if (typeof ack !== "function") return;
     if (!r2Ready) return ack({ error: "not_set_up" });
     const image = readImage(raw);
     if (typeof image === "string") return ack({ error: image });
-    if (!allow() || !allowAnyone()) return ack({ error: "rate_limited" });
+    if (!allowPerson(clientId) || !allowAddress(addressOf(socket.request)) || !allowAnyone()) return ack({ error: "rate_limited" });
     const key = `${FOLDER}/${newName(clientId)}`;
     const webp = await toWebp(image.data).catch(() => null);
     if (!webp) return ack({ error: "bad_image" });

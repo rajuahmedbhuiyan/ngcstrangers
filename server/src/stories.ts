@@ -5,7 +5,8 @@ import sharp from "sharp";
 import type { Server, Socket } from "socket.io";
 import { ownerFrom, rateLimiter } from "./auth.js";
 import { type createFriends, profileOf, userRoom } from "./friends.js";
-import { asWebp, readImage } from "./images.js";
+import { MAX_PIXELS, asWebp, readImage } from "./images.js";
+import { addressOf, limitPer } from "./limits.js";
 import { REACTIONS } from "./matchmaker.js";
 import { FriendRequest } from "./models/FriendRequest.js";
 import { Friendship } from "./models/Friendship.js";
@@ -61,7 +62,7 @@ async function view(s: StoryRow) {
 }
 
 const thumbOf = (data: Buffer) =>
-  sharp(data, { limitInputPixels: 4096 * 4096 })
+  sharp(data, { limitInputPixels: MAX_PIXELS })
     .rotate()
     .resize(THUMB_SIDE, THUMB_SIDE, { fit: "inside", withoutEnlargement: true })
     .webp({ quality: 70 })
@@ -255,12 +256,14 @@ export function createStories(
     res.status(204).end();
   });
 
+  const allowReportFrom = limitPer(30, 60 * 60_000);
   router.post("/:id/report", async (req, res) => {
     const me = ownerFrom(req);
     const { reason, details } = (req.body ?? {}) as Record<string, unknown>;
     if (!(REPORT_REASONS as readonly unknown[]).includes(reason)) return void res.status(400).json({ error: "Pick a reason" });
     const story = me && (await visibleTo(me, req.params.id));
     if (!story) return void res.status(404).end();
+    if (!allowReportFrom(addressOf(req))) return void res.status(429).json({ error: "slow_down" });
     if (!story.reports.includes(me)) {
       await Report.create({
         reporterId: me,
@@ -347,9 +350,11 @@ export function createStories(
 
   // ---------- my own ----------
 
-  const uploading = new Set<string>();
+  /** Who is sending one now, and from where. */
+  const uploading = new Map<string, string | null>();
   /** Everyone together, so made-up browser ids can't keep the server busy. */
-  const allowUpload = rateLimiter(60, 10 * 60_000);
+  const allowUpload = rateLimiter(200, 10 * 60_000);
+  const allowUploadFrom = limitPer(50, 10 * 60_000);
 
   /** Before the file is read: is there room for it? */
   async function admit(req: Request, res: Res, next: NextFunction) {
@@ -357,10 +362,14 @@ export function createStories(
     const no = (status: number, error: string) => void res.status(status).json({ error });
     if (!me) return no(400, "Missing client id");
     if (!r2Ready) return no(503, "not_set_up");
+    const from = addressOf(req);
     if (uploading.has(me) || uploading.size >= UPLOADS_AT_ONCE) return no(503, "busy");
-    uploading.add(me);
+    // One place can't take all of them.
+    const fromHere = from === null ? 0 : [...uploading.values()].filter((a) => a === from).length;
+    if (fromHere >= UPLOADS_AT_ONCE - 1) return no(503, "busy");
+    uploading.set(me, from);
     res.on("close", () => uploading.delete(me));
-    if (!allowUpload()) return no(429, "rate_limited");
+    if (!allowUploadFrom(from) || !allowUpload()) return no(429, "rate_limited");
     const [count, [total]] = await Promise.all([
       Story.countDocuments({ ...up(), owner: me }),
       Story.aggregate<{ bytes: number }>([{ $match: up() }, { $group: { _id: null, bytes: { $sum: "$bytes" } } }]),
